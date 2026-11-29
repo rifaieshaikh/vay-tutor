@@ -6,7 +6,7 @@ import { formatDisplayDate } from "../format";
 import { useRecordLabel } from "../orientation";
 import { safeAcademicReturn, safeBatchWorkspace } from "../students";
 import { StudentDialog, moveTab } from "../ui";
-import { kindLabel, useCurriculumKinds } from "./kinds";
+import { PublishedSyllabusOutline } from "./syllabus";
 import { batchState, intakeLabel } from "./lists";
 
 type Person = {
@@ -95,7 +95,7 @@ function contextQuery(board: Workspace, extra: Record<string, string> = {}) {
   return next;
 }
 
-const SECTIONS = ["students", "teachers", "curriculum", "assessments"] as const;
+const SECTIONS = ["students", "teachers", "syllabus", "assessments"] as const;
 type BatchSection = (typeof SECTIONS)[number];
 
 export function BatchPage({ session }: { session: Session }) {
@@ -103,7 +103,8 @@ export function BatchPage({ session }: { session: Session }) {
   const [params, setParams] = useSearchParams();
   const studentPage = Math.max(1, Number(params.get("student_page")) || 1);
   const assessmentPage = Math.max(1, Number(params.get("assessment_page")) || 1);
-  const section: BatchSection = SECTIONS.includes(params.get("section") as BatchSection) ? params.get("section") as BatchSection : "students";
+  const rawSection = params.get("section") === "curriculum" ? "syllabus" : params.get("section");
+  const section: BatchSection = SECTIONS.includes(rawSection as BatchSection) ? rawSection as BatchSection : "students";
   const studentQuery = params.get("student_q") || "";
   const studentState = params.get("student_state") === "current" || params.get("student_state") === "historical" ? params.get("student_state") || "" : "";
   const assessmentQuery = params.get("assessment_q") || "";
@@ -113,7 +114,6 @@ export function BatchPage({ session }: { session: Session }) {
   const canEnroll = session.actions.includes("student.manage");
   const canImport = session.actions.includes("marksheet.upload");
   const canCorrect = session.actions.includes("catalog.correct") || session.actions.includes("catalog.manage");
-  const kinds = useCurriculumKinds();
   const [board, setBoard] = useState<Workspace | null>(null);
   const [exams, setExams] = useState<ExamRow[]>([]);
   const [teachers, setTeachers] = useState<TeacherOption[]>([]);
@@ -387,7 +387,7 @@ export function BatchPage({ session }: { session: Session }) {
       <div className="page-tabs" role="tablist" aria-label="Batch" onKeyDown={(event) => moveTab(event, SECTIONS, section, chooseSection)}>
         <button type="button" role="tab" aria-selected={section === "students"} onClick={() => chooseSection("students")}>Students</button>
         <button type="button" role="tab" aria-selected={section === "teachers"} onClick={() => chooseSection("teachers")}>Teachers</button>
-        <button type="button" role="tab" aria-selected={section === "curriculum"} onClick={() => chooseSection("curriculum")}>Curriculum</button>
+        <button type="button" role="tab" aria-selected={section === "syllabus"} onClick={() => chooseSection("syllabus")}>Syllabus</button>
         <button type="button" role="tab" aria-selected={section === "assessments"} onClick={() => chooseSection("assessments")}>Assessments</button>
       </div>
 
@@ -502,23 +502,11 @@ export function BatchPage({ session }: { session: Session }) {
         </>
       ) : null}
 
-      {section === "curriculum" ? (
+      {section === "syllabus" ? (
         <>
-          <h2>Curriculum</h2>
-          <p className="meta">Subjects and curriculum items belong to {board.course_name || "the course"}. This batch uses that live curriculum. {board.course_id ? <Link to={`/courses/${board.course_id}?section=curriculum`}>{canCorrect ? "Edit the course curriculum" : "Open the course curriculum"}</Link> : null}</p>
-          {board.curriculum.length === 0 ? <p>This course has no subjects yet.</p> : (
-            board.curriculum.map((subject) => (
-              <section key={subject.id}>
-                <h3>{subject.name}</h3>
-                {subject.papers.length === 0 && !(subject.units || []).length ? <p>No curriculum items yet.</p> : (
-                  <ul>
-                    {subject.papers.map((paper) => <li key={paper.id}>{kindLabel(kinds, "paper")} · {paper.name}</li>)}
-                    {(subject.units || []).map((unit) => <li key={unit.id}>{kindLabel(kinds, unit.kind)} · {unit.name}</li>)}
-                  </ul>
-                )}
-              </section>
-            ))
-          )}
+          <h2>Syllabus</h2>
+          <p className="meta">The published syllabus for {board.course_name || "the course"}. {board.course_id ? <Link to={`/courses/${board.course_id}?section=syllabus`}>{canCorrect ? "Edit the course syllabus" : "Open the course syllabus"}</Link> : null}</p>
+          <PublishedSyllabusOutline courseId={board.course_id} />
         </>
       ) : null}
 

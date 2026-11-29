@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
+from app.academics.syllabus import syllabus_titles
 from app.acl import allows, clean_scope
 from app.deps import current_user, db
 from app.errors import AppError
@@ -93,6 +94,24 @@ async def get_marksheet(request: Request, marksheet_id: str) -> dict:
             for unit in (subject_row or {}).get("units") or []:
                 if unit.get("id") in item_ids:
                     scope_names[unit["id"]] = unit.get("name") or ""
+    syllabus_item_ids = list((exam or {}).get("syllabus_item_ids") or [])
+    syllabus_item_names: list[str] = []
+    coverage_label = ""
+    if syllabus_item_ids:
+        titles = await syllabus_titles(db(request), syllabus_item_ids)
+        syllabus_item_names = [titles.get(item_id) or item_id for item_id in syllabus_item_ids]
+        named = [name for name in syllabus_item_names if name]
+        if scope.get("kind") == "subject" and len(syllabus_item_ids) == 1 and not item_ids:
+            coverage_label = "Whole subject"
+        elif named:
+            coverage_label = f"Syllabus: {', '.join(named)}"
+        else:
+            coverage_label = f"Syllabus: {len(syllabus_item_ids)} item{'s' if len(syllabus_item_ids) != 1 else ''}"
+    elif scope.get("kind") == "subject":
+        coverage_label = "Whole subject"
+    elif item_ids:
+        named = [scope_names.get(item_id) or item_id for item_id in item_ids]
+        coverage_label = ", ".join(item for item in named if item)
     return {
         "id": sheet["_id"],
         "status": sheet.get("status"),
@@ -108,6 +127,9 @@ async def get_marksheet(request: Request, marksheet_id: str) -> dict:
         "exam_kind": (exam or {}).get("exam_kind") or sheet.get("exam_kind") or "",
         "scope": {"kind": scope.get("kind") or "subject", "item_ids": item_ids},
         "scope_item_names": [scope_names.get(item_id) or item_id for item_id in item_ids],
+        "syllabus_item_ids": syllabus_item_ids,
+        "syllabus_item_names": syllabus_item_names,
+        "coverage_label": coverage_label,
         "maximum": sheet.get("maximum"),
         "source_file": sheet.get("source_file"),
         "source_sheet": sheet.get("source_sheet"),

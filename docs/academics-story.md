@@ -254,3 +254,11 @@ Document `scrollWidth` matched `clientWidth` at each size. At 360 the sidebar wa
 | Morning batch | 360 = 360 | 390 = 390 | 768 = 768 | 1280 = 1280 | 640 = 640 |
 
 - Unresolved issues: none for this story. Report calculations, staff profiles, application processing, fees, attendance, and timetabling stay in their own workspaces.
+
+## Syllabus and online assessments (note)
+
+- The published syllabus drives ECR, marksheet, and online coverage. Every exam and online assessment names at least one published syllabus item, and a subject root on its own means the whole subject. Marksheet list and detail show syllabus coverage (not paper/unit pickers). Exams and marksheets still keep the derived subject and partition scope (`scope`, `paper_id`) for older reports and grants, but staff do not choose it. Imported marksheets are not rewritten.
+- Subjects are internal mirrors of the syllabus subject roots. Renaming a root renames the subject, and a root cannot be deleted while exams, grants, or teaching assignments use the subject. The course Curriculum tab is gone: structure is edited on the Syllabus tab, and the draft only reaches exams and online assessments after Publish. Each course keeps its own syllabus levels (Chapter, Unit, Module, and so on): staff can add or remove unused levels and set nesting rules so Add item / Insert level stay course-specific. Add coverage from any picker publishes for you, and Backfill exams links older exams to syllabus items.
+- Online assessments are versioned sittings, not a change to institute exam types. Publishing a draft writes an immutable `assessment_versions` row with copied question bodies and a snapshot of the course assessment type. Later edits to the draft, question bank, or type never change an existing version or its attempts.
+- A graded sitting bound to a subject adds one result with `identity_key` `online|{version_id}|{attempt_id}`. Course-wide sittings stay on the online attempt.
+- The question bank API is `/courses/{course_id}/question-bank`, because `/courses/{course_id}/questions` already serves admission form questions.

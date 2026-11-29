@@ -261,7 +261,7 @@ async def _apply_published_corrections(db, client, actor: dict, changes: list, l
         updates = [row for row in rows if not row.get("insert")]
         inserts = [row for row in rows if row.get("insert")]
         reason = "; ".join(dict.fromkeys(row["reason"] for row in rows if row.get("reason")))
-        corrected = await correct_marksheet(
+        await correct_marksheet(
             db,
             client,
             actor,
@@ -1000,6 +1000,7 @@ async def _bundle_exam(db, session, job: dict, actor: dict, sheet: dict, ledger:
         "exam_date": fields.get("exam_date") or "",
         "maximum": maximum,
         "scope": scope,
+        "syllabus_item_ids": list(fields.get("syllabus_item_ids") or []),
         "batch_ids": batch_ids,
         "paper_id": fields.get("paper_id") or "",
         "exam_type": scope.get("kind") or "subject",

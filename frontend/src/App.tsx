@@ -13,6 +13,9 @@ import { BatchesPage, CoursePage, CoursesPage, InstitutePage } from "./academics
 import { BundleImportPage } from "./assessments/bundleImport";
 import { ExamRegisterPage, ExamRegistersPage } from "./assessments/ecr";
 import { MarksheetPage, MarksheetsPage } from "./assessments/marksheets";
+import { OnlineAssessmentPage, OnlineAssessmentsPage, OnlineAttemptPage } from "./assessments/online";
+import { ScholarshipImportWizardPage } from "./scholarships/importWizard";
+import { ScholarshipExamPage, ScholarshipsPage } from "./scholarships/pages";
 import { LoginPage } from "./pages/Login";
 import { OverviewPage } from "./pages/Overview";
 import { SetupPage } from "./pages/Setup";
@@ -74,6 +77,31 @@ export function App() {
         <Route path="/ecr/exams/:examId/import" element={<Navigate to="/ecr/import" replace />} />
         <Route path="/ecr/:batchId" element={can("marksheet.view") ? <ExamRegisterPage canAdd={can("marksheet.upload")} /> : <Navigate to="/" replace />} />
         <Route path="/marksheets" element={can("marksheet.view") ? <MarksheetsPage canAdd={can("marksheet.upload")} /> : <Navigate to="/" replace />} />
+        <Route path="/online-assessments" element={can("marksheet.view") ? <OnlineAssessmentsPage canAdd={can("marksheet.upload")} /> : <Navigate to="/" replace />} />
+        <Route
+          path="/online-assessments/:assessmentId"
+          element={
+            can("marksheet.view") ? (
+              <OnlineAssessmentPage
+                canEdit={can("marksheet.upload") || can("catalog.correct") || can("catalog.manage")}
+                canPublish={can("marksheet.publish")}
+                canSit={can("marksheet.upload") || can("marksheet.edit_draft")}
+              />
+            ) : (
+              <Navigate to="/" replace />
+            )
+          }
+        />
+        <Route
+          path="/online-attempts/:attemptId"
+          element={
+            can("marksheet.view") ? (
+              <OnlineAttemptPage canGrade={can("marksheet.upload") || can("marksheet.edit_draft")} />
+            ) : (
+              <Navigate to="/" replace />
+            )
+          }
+        />
         <Route
           path="/marksheets/:marksheetId"
           element={
@@ -90,6 +118,28 @@ export function App() {
               <Navigate to="/" replace />
             )
           }
+        />
+        <Route
+          path="/scholarship"
+          element={can("scholarship.view") ? <ScholarshipsPage canAdd={can("scholarship.upload")} /> : <Navigate to="/" replace />}
+        />
+        <Route
+          path="/scholarship/:examId"
+          element={
+            can("scholarship.view") ? (
+              <ScholarshipExamPage canUpload={can("scholarship.upload")} canSend={can("scholarship.send")} />
+            ) : (
+              <Navigate to="/" replace />
+            )
+          }
+        />
+        <Route
+          path="/scholarship/:examId/import"
+          element={can("scholarship.upload") ? <ScholarshipImportWizardPage /> : <Navigate to="/scholarship" replace />}
+        />
+        <Route
+          path="/scholarship/:examId/imports/:importId"
+          element={can("scholarship.upload") ? <ScholarshipImportWizardPage /> : <Navigate to="/scholarship" replace />}
         />
         <Route path="/cards" element={can("progress_card.view") ? <CardsPage session={session} /> : <Navigate to="/" replace />} />
         <Route path="/views" element={can("dashboard.view") ? <ViewsPage /> : <Navigate to="/" replace />} />

@@ -64,6 +64,7 @@ def scope_might_hide(grants: list[dict], resource: dict) -> bool:
         "student.manage",
         "progress_card.view",
         "audit.view",
+        "scholarship.view",
     )
     return not any(allows(grants, action, resource) for action in visible_actions)
 

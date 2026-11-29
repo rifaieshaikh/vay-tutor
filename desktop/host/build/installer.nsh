@@ -4,6 +4,12 @@
   CreateDirectory "$APPDATA\Vay Tutor\db"
   CreateDirectory "$APPDATA\Vay Tutor\logs"
   CreateDirectory "$APPDATA\Vay Tutor\files"
+  CreateDirectory "$APPDATA\Vay Tutor\whatsapp-auth"
+  CreateDirectory "$PROGRAMDATA\Vay Tutor"
+  CreateDirectory "$PROGRAMDATA\Vay Tutor\db"
+  CreateDirectory "$PROGRAMDATA\Vay Tutor\logs"
+  CreateDirectory "$PROGRAMDATA\Vay Tutor\files"
+  CreateDirectory "$PROGRAMDATA\Vay Tutor\whatsapp-auth"
   nsExec::ExecToLog 'icacls "$APPDATA\Vay Tutor" /grant *S-1-5-32-545:(OI)(CI)M /T'
   Pop $0
   nsExec::ExecToLog '"$INSTDIR\resources\redist\vc_redist.x64.exe" /install /quiet /norestart'

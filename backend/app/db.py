@@ -8,7 +8,12 @@ from pymongo.errors import ConfigurationError, InvalidOperation, OperationFailur
 from pymongo.synchronous.client_session import ClientSession
 
 from app.academics.curriculum import seed_curriculum_kinds, seed_exam_types
+from app.academics.syllabus import seed_syllabus_templates
+from app.acl import ROLE_TEMPLATES
+from app.assessments.online import seed_assessment_type_templates
 from app.config import Settings
+
+SCHOLARSHIP_ACTIONS = ("scholarship.view", "scholarship.upload", "scholarship.send")
 
 log = logging.getLogger("vay")
 _standalone_transactions_patched = False
@@ -132,8 +137,47 @@ async def ensure_schema(db: AsyncIOMotorDatabase) -> None:
     await db.students.create_index([("institute_id", 1), ("name_key", 1)])
     await db.business_events.create_index([("institute_id", 1), ("at", -1)])
     await db.exams.create_index([("institute_id", 1), ("batch_ids", 1)])
+    await db.syllabi.create_index("course_id", unique=True)
+    await db.syllabus_items.create_index([("course_id", 1), ("parent_id", 1), ("position", 1)])
+    await db.syllabus_templates.create_index("name_key", unique=True)
     await seed_curriculum_kinds(db)
     await seed_exam_types(db)
+    await db.assessment_type_templates.create_index("name_key", unique=True)
+    await db.course_assessment_types.create_index([("course_id", 1), ("type_key", 1)], unique=True)
+    await db.questions.create_index([("course_id", 1), ("question_id", 1), ("version", 1)], unique=True)
+    await db.online_assessments.create_index("course_id")
+    await db.assessment_versions.create_index([("assessment_id", 1), ("version", 1)], unique=True)
+    await db.online_attempts.create_index([("version_id", 1), ("student_id", 1)])
+    await db.online_attempts.create_index(
+        "open_key", unique=True, partialFilterExpression={"open_key": {"$type": "string"}}
+    )
+    await db.scholarship_exams.create_index([("institute_id", 1), ("exam_date", -1)])
+    await db.scholarship_entries.create_index([("exam_id", 1), ("name_key", 1)])
+    await db.scholarship_entries.create_index([("institute_id", 1), ("exam_id", 1)])
+    await db.scholarship_sends.create_index([("entry_id", 1), ("sent_at", -1)])
+    await db.scholarship_imports.create_index([("institute_id", 1), ("exam_id", 1), ("state", 1)])
+    await db.scholarship_imports.create_index([("exam_id", 1), ("created_at", -1)])
+    acl_meta = await db.schema_meta.find_one({"_id": "scholarship_acl_v1"})
+    if not acl_meta:
+        for role_name, actions in ROLE_TEMPLATES.items():
+            to_add = [action for action in SCHOLARSHIP_ACTIONS if action in actions]
+            if not to_add:
+                continue
+            await db.roles.update_many(
+                {"name": role_name},
+                {"$addToSet": {"actions": {"$each": to_add}}},
+            )
+            await db.grants.update_many(
+                {"role": role_name},
+                {"$addToSet": {"actions": {"$each": to_add}}},
+            )
+        await db.schema_meta.update_one(
+            {"_id": "scholarship_acl_v1"},
+            {"$set": {"version": 1, "actions": list(SCHOLARSHIP_ACTIONS)}},
+            upsert=True,
+        )
+    await seed_assessment_type_templates(db)
+    await seed_syllabus_templates(db)
     current = await db.schema_meta.find_one({"_id": "schema"})
     if current and current.get("version", 0) >= 1:
         return

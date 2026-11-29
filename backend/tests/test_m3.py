@@ -517,6 +517,10 @@ def test_exam_date_can_be_changed_after_publish(client):
         "course_id": course.json()["id"],
         "batch_id": batch.json()["id"],
     })
+    root_item = next(
+        item["id"] for item in client.get(f"/api/v1/courses/{course.json()['id']}/syllabus").json()["items"] if item["title"] == "Accounting"
+    )
+    assert client.post(f"/api/v1/courses/{course.json()['id']}/syllabus/publish").status_code == 200
     exam = client.post(
         "/api/v1/exams",
         json={
@@ -524,7 +528,7 @@ def test_exam_date_can_be_changed_after_publish(client):
             "exam_date": "2026-10-01",
             "maximum": 20,
             "subject_id": subject.json()["id"],
-            "scope": {"kind": "subject", "item_ids": []},
+            "syllabus_item_ids": [root_item],
             "batch_ids": [batch.json()["id"]],
         },
     )

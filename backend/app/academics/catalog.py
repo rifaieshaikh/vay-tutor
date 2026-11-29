@@ -592,7 +592,7 @@ async def _reject_shared_exam(database, institute_id: str, item_id: str, kind: s
     for exam in exams:
         scope = exam.get("scope") or {}
         ids = list(scope.get("item_ids") or [])
-        if item_id in ids and len(ids) > 1 and scope.get("kind") != kind:
+        if item_id in ids and len(ids) > 1 and scope.get("kind") not in (kind, "syllabus"):
             raise AppError(
                 409,
                 "catalog.kind",
@@ -648,17 +648,19 @@ async def _store_item_kind(
     await database.subjects.update_one({"_id": subject_id}, {"$set": {"units": units}}, session=session)
 
 
-async def _retarget_item_exams(database, session, institute_id: str, item_id: str, kind: str, storage: str) -> None:
+async def _retarget_item_exams(database, session, institute_id: str, item_id: str, new_kind: str, storage: str) -> None:
     exams = await database.exams.find({
         "institute_id": institute_id,
         "$or": [{"paper_id": item_id}, {"scope.item_ids": item_id}],
     }, session=session).to_list(length=200)
-    paper_id = item_id if storage == "paper" else ""
     for exam in exams:
         scope = dict(exam.get("scope") or {})
         ids = list(scope.get("item_ids") or [])
         if item_id not in ids and exam.get("paper_id") != item_id:
             continue
+        mixed = scope.get("kind") == "syllabus"
+        paper_id = item_id if storage == "paper" and (not mixed or len(ids) == 1) else ""
+        kind = "syllabus" if mixed else new_kind
         if scope.get("kind") == kind and (exam.get("paper_id") or "") == paper_id:
             continue
         if item_id not in ids:

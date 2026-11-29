@@ -1,11 +1,12 @@
 import { FormEvent, useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { api } from "../api";
-import { kindLabel, useCurriculumKinds, useExamTypes } from "../academics/kinds";
+import { useCurriculumKinds, useExamTypes } from "../academics/kinds";
 import { batchState, compareOptional, compareText, FilterActions, ListToolbar } from "../academics/lists";
 import { formatDisplayDate } from "../format";
 import { notify } from "../notify";
 import { useRecordLabel } from "../orientation";
+import { SyllabusCoverageField, useRootChildConfirm, usePublishedCoverage } from "../academics/syllabus";
 import { StudentDialog } from "../ui";
 
 type BatchRow = {
@@ -489,7 +490,6 @@ export function ExamRegisterPage({ canAdd }: { canAdd: boolean }) {
       {adding && register ? (
         <ExamForm
           register={register}
-          kinds={kinds}
           examTypes={examTypes}
           onClose={() => setAdding(false)}
           onSaved={async (title) => {
@@ -505,13 +505,11 @@ export function ExamRegisterPage({ canAdd }: { canAdd: boolean }) {
 
 function ExamForm({
   register,
-  kinds,
   examTypes,
   onClose,
   onSaved,
 }: {
   register: Register;
-  kinds: ReturnType<typeof useCurriculumKinds>;
   examTypes: ReturnType<typeof useExamTypes>;
   onClose: () => void;
   onSaved: (title: string) => Promise<void>;
@@ -521,26 +519,28 @@ function ExamForm({
   const [maximum, setMaximum] = useState("");
   const [examKind, setExamKind] = useState("");
   const [subjectId, setSubjectId] = useState(register.subjects[0]?.id || "");
-  const [scopeKind, setScopeKind] = useState("subject");
-  const [itemIds, setItemIds] = useState<string[]>([]);
+  const [syllabusItemIds, setSyllabusItemIds] = useState<string[]>([]);
+  const coverage = usePublishedCoverage(register.batch.course_id, subjectId);
+  const { guard, dialog: coverageConfirm } = useRootChildConfirm(coverage.options);
   const [batchIds, setBatchIds] = useState<string[]>([register.batch.id]);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-  const subject = register.subjects.find((item) => item.id === subjectId);
-  const activeKinds = kinds.filter((item) => !item.archived);
   const activeTypes = examTypes.filter((item) => !item.archived);
-  const items = !subject || scopeKind === "subject"
-    ? []
-    : scopeKind === "paper"
-      ? subject.papers
-      : subject.units.filter((item) => item.kind === scopeKind);
 
   function toggle(list: string[], id: string, setList: (next: string[]) => void) {
     setList(list.includes(id) ? list.filter((item) => item !== id) : [...list, id]);
   }
 
-  async function save(event: FormEvent) {
+  function submit(event: FormEvent) {
     event.preventDefault();
+    if (syllabusItemIds.length === 0) {
+      setError("Choose at least one syllabus item.");
+      return;
+    }
+    guard(syllabusItemIds, () => void save());
+  }
+
+  async function save() {
     setSaving(true);
     setError("");
     try {
@@ -551,7 +551,7 @@ function ExamForm({
           exam_date: examDate,
           maximum: Number(maximum),
           subject_id: subjectId,
-          scope: { kind: scopeKind, item_ids: scopeKind === "subject" ? [] : itemIds },
+          syllabus_item_ids: syllabusItemIds,
           exam_kind: examKind,
           batch_ids: batchIds,
         }),
@@ -565,7 +565,7 @@ function ExamForm({
 
   return (
     <StudentDialog title="Add exam" onClose={onClose} dirty={Boolean(title.trim() || examDate || maximum)}>
-      <form className="form-grid" onSubmit={save}>
+      <form className="form-grid" onSubmit={submit}>
         <p className="meta span-2">This exam is listed on every batch you include. Upload the marklist after it is recorded.</p>
         <label className="span-2">Title
           <input value={title} aria-label="Exam title" onChange={(event) => setTitle(event.target.value)} />
@@ -577,7 +577,7 @@ function ExamForm({
           <input inputMode="decimal" value={maximum} aria-label="Maximum" onChange={(event) => setMaximum(event.target.value)} />
         </label>
         <label>Subject
-          <select aria-label="Subject" value={subjectId} onChange={(event) => { setSubjectId(event.target.value); setItemIds([]); }}>
+          <select aria-label="Subject" value={subjectId} onChange={(event) => { setSubjectId(event.target.value); setSyllabusItemIds([]); }}>
             {register.subjects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
         </label>
@@ -587,26 +587,16 @@ function ExamForm({
             {activeTypes.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
           </select>
         </label>
-        <label>Subject partition
-          <select aria-label="Subject partition" value={scopeKind} onChange={(event) => { setScopeKind(event.target.value); setItemIds([]); }}>
-            <option value="subject">Whole subject</option>
-            {activeKinds.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
-          </select>
+        <label className="span-2">Syllabus
+          <SyllabusCoverageField
+            courseId={register.batch.course_id}
+            subjectId={subjectId}
+            coverage={coverage}
+            values={syllabusItemIds}
+            disabled={!subjectId}
+            onChange={setSyllabusItemIds}
+          />
         </label>
-        {scopeKind !== "subject" ? (
-          <div className="span-2">
-            <p className="meta">{kindLabel(kinds, scopeKind)}</p>
-            {items.length === 0 ? <p>This subject has no {kindLabel(kinds, scopeKind).toLowerCase()} items yet.</p> : (
-              <div className="permission-picks">
-                {items.map((item) => (
-                  <button key={item.id} type="button" className={itemIds.includes(item.id) ? "permission is-selected" : "permission"} aria-pressed={itemIds.includes(item.id)} onClick={() => toggle(itemIds, item.id, setItemIds)}>
-                    {item.name}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        ) : null}
         <div className="span-2">
           <p className="meta">Batches on {register.batch.course_name}</p>
           <div className="permission-picks">
@@ -620,9 +610,10 @@ function ExamForm({
         {error ? <p className="error span-2" role="alert">{error}</p> : null}
         <div className="dialog-actions span-2">
           <button type="button" className="quiet" onClick={onClose}>Cancel</button>
-          <button type="submit" disabled={saving || !title.trim() || !examDate || !maximum || !examKind || !subjectId || (scopeKind !== "subject" && itemIds.length === 0) || batchIds.length === 0}>Add exam</button>
+          <button type="submit" disabled={saving || !title.trim() || !examDate || !maximum || !examKind || !subjectId || syllabusItemIds.length === 0 || batchIds.length === 0}>Add exam</button>
         </div>
       </form>
+      {coverageConfirm}
     </StudentDialog>
   );
 }

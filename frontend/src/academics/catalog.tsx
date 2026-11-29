@@ -6,7 +6,8 @@ import { notify } from "../notify";
 import { formatDisplayDate } from "../format";
 import { useRecordLabel } from "../orientation";
 import { StudentDialog, moveTab } from "../ui";
-import { CurriculumKind, kindLabel, useCurriculumKinds } from "./kinds";
+import { CourseAssessmentTypesPanel } from "./assessmentTypes";
+import { CourseSyllabusPanel } from "./syllabus";
 import {
   FilterActions,
   ListToolbar,
@@ -738,15 +739,11 @@ export function CoursesPage({ session }: { session: Session }) {
 export function CoursePage({ session }: { session: Session }) {
   const { courseId = "" } = useParams();
   const [params, setParams] = useSearchParams();
-  const { catalog, error, correct, reload, setError } = useCatalog();
+  const { catalog, error, correct, reload } = useCatalog();
   const [editing, setEditing] = useState<{ kind: CatalogKind; row: Row } | null>(null);
   const [bandEditor, setBandEditor] = useState(false);
   const [defaults, setDefaults] = useState<Band[] | null>(null);
-  const [addingItemFor, setAddingItemFor] = useState<Row | null>(null);
-  const [addingSubject, setAddingSubject] = useState(false);
-  const [itemQuery, setItemQuery] = useState("");
   const canCorrect = session.actions.includes("catalog.correct") || session.actions.includes("catalog.manage");
-  const kinds = useCurriculumKinds();
   const course = catalog?.courses.find((row) => row.id === courseId);
   useEffect(() => {
     api<{ bands?: Band[] }>("/api/v1/policies/active")
@@ -754,7 +751,8 @@ export function CoursePage({ session }: { session: Session }) {
       .catch(() => setDefaults(null));
   }, []);
   useRecordLabel(course?.name || "");
-  const section = (readChoice(params, "section", ["curriculum", "offered"]) || "overview") as "overview" | "curriculum" | "offered";
+  const chosenSection = readChoice(params, "section", ["curriculum", "syllabus", "assessment-types", "offered"]) || "overview";
+  const section = (chosenSection === "curriculum" ? "syllabus" : chosenSection) as "overview" | "syllabus" | "assessment-types" | "offered";
 
   if (!catalog) {
     return <section className="panel">{error ? <p className="error" role="alert">{error}</p> : <p>Loading course…</p>}</section>;
@@ -773,21 +771,12 @@ export function CoursePage({ session }: { session: Session }) {
     .map((item) => catalog.branches.find((branch) => branch.id === item.branch_id))
     .filter((branch): branch is Row => Boolean(branch)));
   const relatedBatches = catalog.batches.filter((row) => row.course_id === course.id).sort((left, right) => compareText(left.name, right.name, "asc"));
-  const needle = itemQuery.trim().toLowerCase();
 
-  function papersFor(subject: Row) {
-    return catalog!.papers.filter((row) => row.subject_id === subject.id).sort((left, right) => (left.number || 0) - (right.number || 0) || compareText(left.name, right.name, "asc"));
-  }
-  function chooseSection(next: "overview" | "curriculum" | "offered") {
+  function chooseSection(next: "overview" | "syllabus" | "assessment-types" | "offered") {
     const query = new URLSearchParams(params);
     putParam(query, "section", next === "overview" ? "" : next);
     setParams(query);
   }
-  const visibleSubjects = subjects.filter((subject) => {
-    if (!needle) return true;
-    if (subject.name.toLowerCase().includes(needle)) return true;
-    return papersFor(subject).some((row) => row.name.toLowerCase().includes(needle)) || (subject.units || []).some((unit) => unit.name.toLowerCase().includes(needle));
-  });
 
   return (
     <section className="panel wide">
@@ -804,9 +793,10 @@ export function CoursePage({ session }: { session: Session }) {
           <Link to={`/views?level=course&course_id=${course.id}`}>View performance</Link>
         </div>
       </div>
-      <div className="page-tabs" role="tablist" aria-label="Course" onKeyDown={(event) => moveTab(event, ["overview", "curriculum", "offered"] as const, section, chooseSection)}>
+      <div className="page-tabs" role="tablist" aria-label="Course" onKeyDown={(event) => moveTab(event, ["overview", "syllabus", "assessment-types", "offered"] as const, section, chooseSection)}>
         <button type="button" role="tab" aria-selected={section === "overview"} onClick={() => chooseSection("overview")}>Overview</button>
-        <button type="button" role="tab" aria-selected={section === "curriculum"} onClick={() => chooseSection("curriculum")}>Curriculum</button>
+        <button type="button" role="tab" aria-selected={section === "syllabus"} onClick={() => chooseSection("syllabus")}>Syllabus</button>
+        <button type="button" role="tab" aria-selected={section === "assessment-types"} onClick={() => chooseSection("assessment-types")}>Assessment types</button>
         <button type="button" role="tab" aria-selected={section === "offered"} onClick={() => chooseSection("offered")}>Where offered</button>
       </div>
       {section === "overview" ? (
@@ -843,42 +833,9 @@ export function CoursePage({ session }: { session: Session }) {
           )}
         </>
       ) : null}
-      {section === "curriculum" ? (
-        <>
-          <div className="title-row">
-            <h2>Subjects</h2>
-            {canCorrect ? <button type="button" onClick={() => { setAddingSubject(true); setError(""); }}>Add subject</button> : null}
-          </div>
-          <p className="meta">Papers are numbered on the subject. Part, chapter, module, and other items belong to the subject, not to a paper. The same name can be used on another subject. Reordering and moving items is not available.</p>
-          {subjects.length === 0 ? <p>No subjects yet. {canCorrect ? "Add a subject to start the curriculum." : ""}</p> : (
-            <>
-              <form className="toolbar" onSubmit={(event) => event.preventDefault()}>
-                <label>Search
-                  <input value={itemQuery} aria-label="Search curriculum" placeholder="Subject, paper, chapter, or module" onChange={(event) => setItemQuery(event.target.value)} />
-                </label>
-              </form>
-              {visibleSubjects.length === 0 ? <p>No curriculum items match.</p> : visibleSubjects.map((subject) => {
-                const subjectMatches = !needle || subject.name.toLowerCase().includes(needle);
-                const papers = subjectMatches ? papersFor(subject) : papersFor(subject).filter((row) => row.name.toLowerCase().includes(needle));
-                const shown = subjectMatches ? subject : { ...subject, units: (subject.units || []).filter((unit) => unit.name.toLowerCase().includes(needle)) };
-                return (
-                  <section key={subject.id}>
-                    <div className="title-row">
-                      <h3>{subject.name}</h3>
-                      {canCorrect ? (
-                        <div className="row-actions">
-                          <button type="button" onClick={() => setEditing({ kind: "subjects", row: subject })}>Edit subject</button>
-                          <button type="button" onClick={() => setAddingItemFor(subject)}>Add item</button>
-                        </div>
-                      ) : null}
-                    </div>
-                    <SubjectItems subject={shown} papers={papers} kinds={kinds} canCorrect={canCorrect} onChanged={async () => { notify(`Saved ${subject.name}.`); await reload(); }} onError={setError} />
-                  </section>
-                );
-              })}
-            </>
-          )}
-        </>
+      {section === "syllabus" ? <CourseSyllabusPanel courseId={course.id} canEdit={canCorrect && !course.archived} /> : null}
+      {section === "assessment-types" ? (
+        <CourseAssessmentTypesPanel courseId={course.id} canEdit={canCorrect && !course.archived} />
       ) : null}
       {section === "offered" ? (
         <>
@@ -897,16 +854,6 @@ export function CoursePage({ session }: { session: Session }) {
       ) : null}
       {editing ? (
         <CatalogEditor kind={editing.kind} row={editing.row} catalog={catalog} onClose={() => setEditing(null)} onSave={(body) => correct(editing.kind, editing.row, body)} />
-      ) : null}
-      {addingItemFor ? (
-        <ItemForm subject={addingItemFor} kinds={kinds} onClose={() => setAddingItemFor(null)} onSaved={async (label) => { notify(`Added ${label} to ${addingItemFor.name}.`); setAddingItemFor(null); await reload(); }} />
-      ) : null}
-      {addingSubject ? (
-        <SubjectForm
-          courseId={course.id}
-          onClose={() => setAddingSubject(false)}
-          onSaved={async (created) => { notify(`Added ${created.name}.`); setAddingSubject(false); await reload(); }}
-        />
       ) : null}
       {bandEditor ? (
         <CourseBands
@@ -1254,125 +1201,6 @@ export function BatchesPage({ session }: { session: Session }) {
   );
 }
 
-function SubjectItems({
-  subject,
-  papers,
-  kinds,
-  canCorrect,
-  onChanged,
-  onError,
-}: {
-  subject?: Row;
-  papers: Row[];
-  kinds: CurriculumKind[];
-  canCorrect: boolean;
-  onChanged: () => Promise<void>;
-  onError: (message: string) => void;
-}) {
-  const [editing, setEditing] = useState<{ id: string; kind: string; paper: Row | null } | null>(null);
-  const [name, setName] = useState("");
-  const [kind, setKind] = useState("paper");
-  const [archived, setArchived] = useState(false);
-  const [error, setError] = useState("");
-  const units = subject?.units || [];
-  if (!subject) return null;
-  const rows = [
-    ...papers.map((row) => ({ id: row.id, name: row.name, kindKey: row.kind || "paper", kind: kindLabel(kinds, row.kind || "paper"), detail: row.number != null ? String(row.number) : "Not recorded", paper: row })),
-    ...units.map((row) => ({ id: row.id, name: row.name, kindKey: row.kind, kind: kindLabel(kinds, row.kind), detail: "Not recorded", paper: null as Row | null })),
-  ];
-  const activeKinds = kinds.filter((item) => !item.archived || item.key === kind);
-  const chosen = kinds.find((item) => item.key === kind);
-  if (rows.length === 0) return <p>No curriculum items yet.</p>;
-  async function saveItem(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!editing || !subject) return;
-    setError("");
-    try {
-      const staysPaper = Boolean(editing.paper) && (chosen?.storage === "paper" || kind === "paper");
-      if (staysPaper && editing.paper) {
-        const body: { name?: string; archived?: boolean; expected_revision: number } = { expected_revision: editing.paper.revision || 0 };
-        if (name.trim() !== editing.paper.name) body.name = name.trim();
-        if (archived !== editing.paper.archived) body.archived = archived;
-        if (body.name !== undefined || body.archived !== undefined) {
-          await api(`/api/v1/catalog/papers/${editing.paper.id}`, { method: "PATCH", body: JSON.stringify(body) });
-        }
-      } else {
-        await api(`/api/v1/subjects/${subject.id}/items/${editing.id}`, { method: "PATCH", body: JSON.stringify({ name, kind }) });
-      }
-      setEditing(null);
-      await onChanged();
-    } catch (reason) {
-      const message = reason instanceof Error ? reason.message : "Could not save.";
-      setError(message);
-      onError(message);
-    }
-  }
-  return (
-    <>
-      <div className="table-wrap">
-        <table className="people-table">
-          <caption className="sr-only">Items for {subject.name}.</caption>
-          <thead>
-            <tr>
-              <th>Subject partition</th>
-              <th>Name</th>
-              <th>Paper</th>
-              {canCorrect ? <th>Actions</th> : null}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <tr key={`${row.kindKey}-${row.id}`}>
-                <td>{row.kind}</td>
-                <td>{row.name}</td>
-                <td>{row.detail}</td>
-                {canCorrect ? (
-                  <td>
-                    <button type="button" className="quiet" onClick={() => {
-                      setEditing({ id: row.id, kind: row.kindKey, paper: row.paper });
-                      setName(row.name);
-                      setKind(row.kindKey);
-                      setArchived(Boolean(row.paper?.archived));
-                      setError("");
-                    }}>Edit</button>
-                  </td>
-                ) : null}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {editing ? (
-        <StudentDialog title="Edit item" onClose={() => setEditing(null)}>
-          <form onSubmit={saveItem}>
-            <label>Name
-              <input value={name} aria-label="Item name" onChange={(event) => setName(event.target.value)} />
-            </label>
-            <label>Subject partition
-              <select value={kind} aria-label="Subject partition" onChange={(event) => setKind(event.target.value)}>
-                {activeKinds.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
-              </select>
-            </label>
-            {editing.paper && (chosen?.storage === "paper" || kind === "paper") ? (
-              <label>Status
-                <select value={archived ? "archived" : "active"} aria-label="Status" onChange={(event) => setArchived(event.target.value === "archived")}>
-                  <option value="active">Active</option>
-                  <option value="archived">Archived</option>
-                </select>
-              </label>
-            ) : null}
-            {error ? <p className="error" role="alert">{error}</p> : null}
-            <div className="dialog-actions">
-              <button type="button" className="quiet" onClick={() => setEditing(null)}>Cancel</button>
-              <button type="submit" disabled={!name.trim()}>Save</button>
-            </div>
-          </form>
-        </StudentDialog>
-      ) : null}
-    </>
-  );
-}
-
 function BatchForm({
   courses,
   courseId,
@@ -1461,77 +1289,3 @@ function BatchForm({
     </StudentDialog>
   );
 }
-
-function SubjectForm({ courseId, onClose, onSaved }: { courseId: string; onClose: () => void; onSaved: (created: { id: string; name: string }) => Promise<void> }) {
-  const [name, setName] = useState("");
-  const [error, setError] = useState("");
-  const [saving, setSaving] = useState(false);
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setSaving(true);
-    setError("");
-    try {
-      const created = await api<{ id: string }>(`/api/v1/courses/${courseId}/subjects`, { method: "POST", body: JSON.stringify({ name: name.trim() }) });
-      await onSaved({ id: created.id, name: name.trim() });
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not add the subject.");
-      setSaving(false);
-    }
-  }
-  return (
-    <StudentDialog title="Add subject" onClose={onClose}>
-      <form onSubmit={save}>
-        <label>Name
-          <input value={name} aria-label="Subject name" onChange={(event) => setName(event.target.value)} />
-        </label>
-        {error ? <p className="error" role="alert">{error}</p> : null}
-        <div className="dialog-actions">
-          <button type="button" className="quiet" onClick={onClose}>Cancel</button>
-          <button type="submit" disabled={saving || !name.trim()}>Add subject</button>
-        </div>
-      </form>
-    </StudentDialog>
-  );
-}
-
-function ItemForm({ subject, kinds, onClose, onSaved }: { subject: Row; kinds: CurriculumKind[]; onClose: () => void; onSaved: (label: string) => Promise<void> }) {
-  const active = kinds.filter((item) => !item.archived);
-  const [name, setName] = useState("");
-  const [kind, setKind] = useState(active[0]?.key || "paper");
-  const [error, setError] = useState("");
-  const [saving, setSaving] = useState(false);
-  const chosen = active.find((item) => item.key === kind) || active[0];
-  async function save(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setSaving(true);
-    setError("");
-    try {
-      await api(`/api/v1/subjects/${subject.id}/items`, { method: "POST", body: JSON.stringify({ name, kind }) });
-      await onSaved(`the ${(chosen?.label || "item").toLowerCase()} ${name.trim()}`);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not add the item.");
-      setSaving(false);
-    }
-  }
-  const submitLabel = chosen ? `Add ${chosen.label.toLowerCase()}` : "Add item";
-  return (
-    <StudentDialog title="Add item" onClose={onClose} dirty={Boolean(name.trim())}>
-      <form onSubmit={save}>
-        <label>Name
-          <input value={name} aria-label="Item name" onChange={(event) => setName(event.target.value)} />
-        </label>
-        <label>Sub part type
-          <select value={kind} aria-label="Sub part type" onChange={(event) => setKind(event.target.value)}>
-            {active.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
-          </select>
-        </label>
-        {error ? <p className="error" role="alert">{error}</p> : null}
-        <div className="dialog-actions">
-          <button type="button" className="quiet" onClick={onClose}>Cancel</button>
-          <button type="submit" disabled={saving || !name.trim()}>{submitLabel}</button>
-        </div>
-      </form>
-    </StudentDialog>
-  );
-}
-

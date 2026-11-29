@@ -1,8 +1,9 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api";
-import { CurriculumKind, ExamType, kindLabel, useCurriculumKinds, useExamTypes } from "../academics/kinds";
-import { StudentDialog } from "../ui";
+import { ExamType, useExamTypes } from "../academics/kinds";
+import { SyllabusCoverageField, publishedSyllabusOptions, useRootChildConfirm, usePublishedCoverage } from "../academics/syllabus";
+import { MultiSelect, StudentDialog } from "../ui";
 
 type BatchRow = {
   id: string;
@@ -37,7 +38,8 @@ type ExamFields = {
   exam_date: string;
   maximum: number | null;
   subject_id: string;
-  scope: { kind: string; item_ids: string[] };
+  scope?: { kind: string; item_ids: string[] };
+  syllabus_item_ids?: string[];
   exam_kind?: string;
   use_exam_id?: string;
 };
@@ -85,8 +87,7 @@ type Draft = {
   maximum: string;
   subjectId: string;
   examType: string;
-  kind: string;
-  itemIds: string[];
+  syllabusItemIds: string[];
   useExamId: string;
   keepGroup: string;
   batchIds: string[];
@@ -105,11 +106,8 @@ const ASIDE_HISTORY_LIMIT = 4;
 
 export function BundleImportPage() {
   const [params] = useSearchParams();
-  const loadedKinds = useCurriculumKinds();
   const loadedTypes = useExamTypes();
-  const [addedKinds, setAddedKinds] = useState<CurriculumKind[]>([]);
   const [addedTypes, setAddedTypes] = useState<ExamType[]>([]);
-  const kinds = [...loadedKinds, ...addedKinds.filter((item) => !loadedKinds.some((known) => known.key === item.key))];
   const examTypes = [...loadedTypes, ...addedTypes.filter((item) => !loadedTypes.some((known) => known.key === item.key))];
   const [batches, setBatches] = useState<BatchRow[]>([]);
   const [branchId, setBranchId] = useState("");
@@ -124,7 +122,7 @@ export function BundleImportPage() {
   const [confirmUpdates, setConfirmUpdates] = useState(false);
   const [fileName, setFileName] = useState("");
   const [history, setHistory] = useState<HistoryItem[]>([]);
-  const [dialog, setDialog] = useState<null | { kind: "subject" | "partition" | "item" | "examType"; sheetId: string }>(null);
+  const [dialog, setDialog] = useState<null | { kind: "subject" | "examType"; sheetId: string }>(null);
   const [showHistory, setShowHistory] = useState(false);
   const [attempted, setAttempted] = useState<Record<string, boolean>>({});
   const [focusMark, setFocusMark] = useState<{ sheetId: string; row: number } | null>(null);
@@ -159,8 +157,9 @@ export function BundleImportPage() {
     [batches, branchId],
   );
   const currentBatches = batches.filter((item) => item.branch_id === branchId && item.course_id === courseId && !item.archived && !item.closed);
-  const activeKinds = kinds.filter((item) => !item.archived);
   const activeTypes = examTypes.filter((item) => !item.archived);
+  const coverage = usePublishedCoverage(preview?.context?.course_id || courseId);
+  const { guard: guardCoverage, dialog: coverageConfirm } = useRootChildConfirm(coverage.options);
 
   function remember(next: Preview, replace = false) {
     setPreview(next);
@@ -179,8 +178,7 @@ export function BundleImportPage() {
           maximum: exam?.maximum == null ? "" : String(exam.maximum),
           subjectId: exam?.subject_id || "",
           examType: exam?.exam_kind || "",
-          kind: exam?.scope.kind || "subject",
-          itemIds: exam?.scope.item_ids || [],
+          syllabusItemIds: exam?.syllabus_item_ids || [],
           useExamId: exam?.use_exam_id || "",
           keepGroup: active?.id || sheet.groups[0]?.id || "",
           batchIds: sheet.selected_batch_ids?.length
@@ -238,13 +236,6 @@ export function BundleImportPage() {
     setDialog(null);
   }
 
-  async function addPartition(sheetIdForPartition: string, label: string) {
-    const created = await api<{ key: string; label: string }>("/api/v1/curriculum-kinds", { method: "POST", body: JSON.stringify({ label }) });
-    setAddedKinds((current) => [...current, { key: created.key, label: created.label, storage: "unit", locked: false, archived: false }]);
-    updateDraft(setDrafts, sheetIdForPartition, { kind: created.key, itemIds: [], useExamId: "" });
-    setDialog(null);
-  }
-
   async function addSubject(sheetIdForSubject: string, name: string) {
     const course = preview?.context?.course_id || courseId;
     if (!course) throw new Error("Choose a course before adding a subject.");
@@ -256,32 +247,8 @@ export function BundleImportPage() {
         subjects: [...current.context.subjects, { id: created.id, name, papers: [], units: [] }],
       },
     } : current);
-    updateDraft(setDrafts, sheetIdForSubject, { subjectId: created.id, itemIds: [], useExamId: "" });
+    updateDraft(setDrafts, sheetIdForSubject, { subjectId: created.id, syllabusItemIds: [], useExamId: "" });
     setDialog(null);
-  }
-
-  async function addItem(sheetIdForItem: string, subjectId: string, kindKey: string, name: string) {
-    if (!subjectId || kindKey === "subject") throw new Error("Choose a subject and sub part type first.");
-    const created = await api<{ id: string; kind: string }>(`/api/v1/subjects/${subjectId}/items`, { method: "POST", body: JSON.stringify({ name, kind: kindKey }) });
-    const storage = kinds.find((item) => item.key === kindKey)?.storage || "unit";
-    setPreview((current) => current ? {
-      ...current,
-      context: current.context ? {
-        ...current.context,
-        subjects: current.context.subjects.map((subject) => {
-          if (subject.id !== subjectId) return subject;
-          const entry = { id: created.id, name, kind: created.kind };
-          return storage === "paper"
-            ? { ...subject, papers: [...subject.papers, entry] }
-            : { ...subject, units: [...subject.units, entry] };
-        }),
-      } : current.context,
-    } : current);
-    setDrafts((current) => {
-      const row = current[sheetIdForItem];
-      if (!row) return current;
-      return { ...current, [sheetIdForItem]: { ...row, itemIds: [...row.itemIds, created.id], useExamId: "" } };
-    });
   }
 
   async function upload(event: FormEvent<HTMLFormElement>) {
@@ -327,12 +294,18 @@ export function BundleImportPage() {
     }
   }
 
+  function continueToReview() {
+    if (!preview) return;
+    const picked = preview.sheets.flatMap((item) => (drafts[item.id]?.included ? drafts[item.id].syllabusItemIds : []));
+    guardCoverage(picked, () => void saveDrafts(2));
+  }
+
   async function saveDrafts(nextStep: number) {
     if (!preview) return;
     if (nextStep > 1) {
       const invalid = preview.sheets.find((item) => {
         const row = drafts[item.id];
-        return row?.included && Object.keys(sheetFieldErrors(row, activeKinds, activeTypes)).length > 0;
+        return row?.included && Object.keys(sheetFieldErrors(row, activeTypes)).length > 0;
       });
       if (invalid) {
         setAttempted((current) => ({ ...current, [invalid.id]: true }));
@@ -525,10 +498,7 @@ export function BundleImportPage() {
           {(() => {
             const row = draft;
             const item = sheet;
-            const subject = subjects.find((entry) => entry.id === row.subjectId);
-            const valueLabel = row.kind === "subject" ? "Sub part values" : kindLabel(kinds, row.kind);
-            const items = !subject || row.kind === "subject" ? [] : row.kind === "paper" ? subject.papers : subject.units.filter((unit) => unit.kind === row.kind);
-            const fieldErrors = attempted[item.id] ? sheetFieldErrors(row, activeKinds, activeTypes) : {};
+            const fieldErrors = attempted[item.id] ? sheetFieldErrors(row, activeTypes) : {};
             const markAttempted = () => setAttempted((current) => ({ ...current, [item.id]: true }));
             const saveCovered = (next: Draft) => {
               markAttempted();
@@ -561,23 +531,13 @@ export function BundleImportPage() {
                 </label>
                 <label>Subject
                   <span className="inline-field">
-                    <select className={fieldErrors.subject ? "invalid" : undefined} aria-label={`Subject for ${item.name}`} value={row.subjectId} onChange={(event) => { markAttempted(); updateDraft(setDrafts, item.id, { subjectId: event.target.value, itemIds: [], useExamId: "" }); }} onBlur={markAttempted}>
+                    <select className={fieldErrors.subject ? "invalid" : undefined} aria-label={`Subject for ${item.name}`} value={row.subjectId} onChange={(event) => { markAttempted(); updateDraft(setDrafts, item.id, { subjectId: event.target.value, syllabusItemIds: [], useExamId: "" }); }} onBlur={markAttempted}>
                       <option value="">Choose a subject</option>
                       {subjects.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
                     </select>
                     <button type="button" className="quiet" onClick={() => setDialog({ kind: "subject", sheetId: item.id })}>Add</button>
                   </span>
                   {fieldErrors.subject ? <span className="field-error">{fieldErrors.subject}</span> : null}
-                </label>
-                <label>Sub part type
-                  <span className="inline-field">
-                    <select className={fieldErrors.kind ? "invalid" : undefined} aria-label={`Sub part type for ${item.name}`} value={row.kind} onChange={(event) => { markAttempted(); updateDraft(setDrafts, item.id, { kind: event.target.value, itemIds: [], useExamId: "" }); }} onBlur={markAttempted}>
-                      <option value="subject">Whole subject</option>
-                      {activeKinds.map((kind) => <option key={kind.key} value={kind.key}>{kind.label}</option>)}
-                    </select>
-                    <button type="button" className="quiet" onClick={() => setDialog({ kind: "partition", sheetId: item.id })}>Add</button>
-                  </span>
-                  {fieldErrors.kind ? <span className="field-error">{fieldErrors.kind}</span> : null}
                 </label>
                 <label>Exam type
                   <span className="inline-field">
@@ -589,28 +549,22 @@ export function BundleImportPage() {
                   </span>
                   {fieldErrors.examType ? <span className="field-error">{fieldErrors.examType}</span> : null}
                 </label>
-                {row.kind !== "subject" ? (
-                  <label>
-                    {valueLabel} values
-                    <span className="inline-field">
-                      <MultiSelect
-                        ariaLabel={`${valueLabel} values for ${item.name}`}
-                        emptyLabel={row.subjectId ? `Choose ${valueLabel.toLowerCase()} values` : "Choose a subject first"}
-                        options={items.map((entry) => ({ id: entry.id, name: entry.name }))}
-                        values={row.itemIds}
-                        invalid={Boolean(fieldErrors.items)}
-                        disabled={!row.subjectId}
-                        onChange={(itemIds) => {
-                          markAttempted();
-                          updateDraft(setDrafts, item.id, { itemIds, useExamId: "" });
-                        }}
-                      />
-                      <button type="button" className="quiet" disabled={!row.subjectId} onClick={() => setDialog({ kind: "item", sheetId: item.id })}>Add</button>
-                    </span>
-                    {row.subjectId && items.length === 0 ? <span className="meta">No {valueLabel.toLowerCase()} values yet. Add one.</span> : null}
-                    {fieldErrors.items ? <span className="field-error">{fieldErrors.items}</span> : null}
-                  </label>
-                ) : null}
+                <label>Syllabus
+                  <SyllabusCoverageField
+                    courseId={preview.context?.course_id || courseId}
+                    subjectId={row.subjectId}
+                    coverage={{ ...coverage, options: publishedSyllabusOptions(coverage.published, row.subjectId) }}
+                    label={`Syllabus for ${item.name}`}
+                    values={row.syllabusItemIds}
+                    disabled={!row.subjectId}
+                    invalid={Boolean(fieldErrors.syllabus)}
+                    onChange={(syllabusItemIds) => {
+                      markAttempted();
+                      updateDraft(setDrafts, item.id, { syllabusItemIds, useExamId: "" });
+                    }}
+                  />
+                  {fieldErrors.syllabus ? <span className="field-error">{fieldErrors.syllabus}</span> : null}
+                </label>
                 <label className="checkbox-row span-2">
                   <input type="checkbox" checked={row.coverRoster} onChange={(event) => void saveSheet(item, { ...row, coverRoster: event.target.checked })} /> Apply to every current student. Anyone missing from this sheet is marked absent.
                 </label>
@@ -637,7 +591,7 @@ export function BundleImportPage() {
                 {item.similar_exams.map((similar) => (
                   <p key={similar.id} className="span-2">
                     {similar.title} on {similar.exam_date} is out of {similar.maximum} ({similar.status || "draft"}).
-                    <button type="button" onClick={() => void saveSheet(item, { ...row, title: similar.title, date: similar.exam_date, maximum: String(similar.maximum), subjectId: similar.subject_id, examType: similar.exam_kind || "", kind: similar.scope.kind, itemIds: similar.scope.item_ids, useExamId: similar.id })}>Update this exam</button>
+                    <button type="button" onClick={() => void saveSheet(item, { ...row, title: similar.title, date: similar.exam_date, maximum: String(similar.maximum), subjectId: similar.subject_id, examType: similar.exam_kind || "", syllabusItemIds: similar.syllabus_item_ids || [], useExamId: similar.id })}>Update this exam</button>
                   </p>
                 ))}
                 {row.coverRoster && item.matched_exam?.status === "published" ? (
@@ -695,7 +649,7 @@ export function BundleImportPage() {
               {preview.sheets.map((item) => {
                 const tabDraft = drafts[item.id];
                 const included = tabDraft?.included ?? item.included;
-                const needsWork = tabDraft ? sheetNeedsWork(tabDraft, activeKinds, activeTypes) : false;
+                const needsWork = tabDraft ? sheetNeedsWork(tabDraft, activeTypes) : false;
                 const label = sheetTabLabel(item, tabDraft, subjects);
                 return (
                   <div key={item.id} className={`tab${included ? "" : " excluded"}${needsWork ? " needs-work" : ""}`}>
@@ -719,21 +673,18 @@ export function BundleImportPage() {
             </div>
             <div className="import-marks-foot">
               <button type="button" className="quiet" disabled={pending || !draft.included} onClick={() => void addMarkRow(sheet, draft.keepGroup)}>Add mark</button>
-              <button type="button" disabled={pending} onClick={() => void saveDrafts(2)}>Continue</button>
+              <button type="button" disabled={pending} onClick={continueToReview}>Continue</button>
             </div>
           </div>
+          {coverageConfirm}
           {dialog?.sheetId === sheet.id ? (
             <ImportAddDialog
               kind={dialog.kind}
-              valueLabel={dialog.kind === "item" ? kindLabel(kinds, draft.kind) : ""}
               onClose={() => setDialog(null)}
               onSubmit={async (name) => {
                 if (dialog.kind === "subject") await addSubject(dialog.sheetId, name);
-                else if (dialog.kind === "partition") await addPartition(dialog.sheetId, name);
-                else if (dialog.kind === "examType") await addExamType(dialog.sheetId, name);
-                else await addItem(dialog.sheetId, draft.subjectId, draft.kind, name);
+                else await addExamType(dialog.sheetId, name);
               }}
-              stayOpen={dialog.kind === "item"}
             />
           ) : null}
         </div>
@@ -892,63 +843,12 @@ function BlockerList({ blockers }: { blockers: Blocker[] }) {
   return <ul>{blockers.map((item) => <li key={`${item.code}-${item.sheet_id || ""}-${item.row || ""}-${item.message}`}>{item.message}</li>)}</ul>;
 }
 
-function MultiSelect({
-  ariaLabel,
-  emptyLabel,
-  options,
-  values,
-  invalid = false,
-  disabled = false,
-  onChange,
-}: {
-  ariaLabel: string;
-  emptyLabel: string;
-  options: { id: string; name: string }[];
-  values: string[];
-  invalid?: boolean;
-  disabled?: boolean;
-  onChange: (ids: string[]) => void;
-}) {
-  const selected = options.filter((item) => values.includes(item.id));
-  const summary = selected.length === 0
-    ? emptyLabel
-    : selected.length <= 2
-      ? selected.map((item) => item.name).join(", ")
-      : `${selected.length} selected`;
-  return (
-    <details className={`multi-select${invalid ? " invalid" : ""}${disabled ? " is-disabled" : ""}`}>
-      <summary aria-label={ariaLabel}>{summary}</summary>
-      <div className="multi-select-menu" role="group" aria-label={ariaLabel}>
-        {options.length === 0 ? <p className="meta">Nothing to choose yet.</p> : null}
-        {options.map((item) => {
-          const checked = values.includes(item.id);
-          return (
-            <label key={item.id} className="checkbox-row">
-              <input
-                type="checkbox"
-                checked={checked}
-                disabled={disabled}
-                onChange={() => onChange(checked ? values.filter((id) => id !== item.id) : [...values, item.id])}
-              />
-              {item.name}
-            </label>
-          );
-        })}
-      </div>
-    </details>
-  );
-}
-
-function sheetFieldErrors(draft: Draft, kinds: CurriculumKind[], examTypes: ExamType[]) {
+function sheetFieldErrors(draft: Draft, examTypes: ExamType[]) {
   const errors: Record<string, string> = {};
   if (!draft.included) return errors;
   if (!draft.batchIds.length) errors.batches = "Choose a batch.";
   if (!draft.subjectId) errors.subject = "Choose a subject.";
-  if (draft.kind !== "subject") {
-    const kindRow = kinds.find((item) => item.key === draft.kind);
-    if (!kindRow) errors.kind = "Choose a sub part type.";
-    else if (!draft.itemIds.length) errors.items = `Choose at least one ${kindRow.label.toLowerCase()}.`;
-  }
+  else if (!draft.syllabusItemIds.length) errors.syllabus = "Choose at least one syllabus item.";
   if (!draft.examType || !examTypes.some((item) => item.key === draft.examType)) errors.examType = "Choose an exam type.";
   if (!draft.title.trim()) errors.title = "Enter an exam name.";
   const maximum = Number(draft.maximum);
@@ -958,8 +858,8 @@ function sheetFieldErrors(draft: Draft, kinds: CurriculumKind[], examTypes: Exam
   return errors;
 }
 
-function sheetNeedsWork(draft: Draft, kinds: CurriculumKind[], examTypes: ExamType[]) {
-  return Object.keys(sheetFieldErrors(draft, kinds, examTypes)).length > 0;
+function sheetNeedsWork(draft: Draft, examTypes: ExamType[]) {
+  return Object.keys(sheetFieldErrors(draft, examTypes)).length > 0;
 }
 
 function sheetTabLabel(sheet: Sheet, draft: Draft | undefined, subjects: Subject[]) {
@@ -974,14 +874,10 @@ function sheetTabLabel(sheet: Sheet, draft: Draft | undefined, subjects: Subject
 
 function ImportAddDialog({
   kind,
-  valueLabel,
-  stayOpen = false,
   onClose,
   onSubmit,
 }: {
-  kind: "subject" | "partition" | "item" | "examType";
-  valueLabel: string;
-  stayOpen?: boolean;
+  kind: "subject" | "examType";
   onClose: () => void;
   onSubmit: (name: string) => Promise<void>;
 }) {
@@ -990,8 +886,6 @@ function ImportAddDialog({
   const [saving, setSaving] = useState(false);
   const titles = {
     subject: { title: "Add subject", label: "Subject name", submit: "Add subject" },
-    partition: { title: "Add sub part type", label: "Sub part type", submit: "Add sub part type" },
-    item: { title: `Add ${valueLabel.toLowerCase() || "value"}`, label: `${valueLabel || "Value"} name`, submit: `Add ${valueLabel.toLowerCase() || "value"}` },
     examType: { title: "Add exam type", label: "Exam type", submit: "Add exam type" },
   }[kind];
 
@@ -1004,8 +898,7 @@ function ImportAddDialog({
     try {
       await onSubmit(label);
       setName("");
-      if (!stayOpen) onClose();
-      else setSaving(false);
+      onClose();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not add that.");
       setSaving(false);
@@ -1018,11 +911,9 @@ function ImportAddDialog({
         <label>{titles.label}
           <input value={name} aria-label={titles.label} onChange={(event) => setName(event.target.value)} />
         </label>
-        {kind === "partition" ? <p className="meta">This is saved in Settings and becomes available for every subject.</p> : null}
-        {kind === "item" ? <p className="meta">Add as many as you need. Each one is selected for this sheet.</p> : null}
         {error ? <p className="error" role="alert">{error}</p> : null}
         <div className="dialog-actions">
-          <button type="button" className="quiet" onClick={onClose}>{stayOpen ? "Done" : "Cancel"}</button>
+          <button type="button" className="quiet" onClick={onClose}>Cancel</button>
           <button type="submit" disabled={saving || !name.trim()}>{titles.submit}</button>
         </div>
       </form>
@@ -1127,7 +1018,7 @@ function sheetPayload(sheet: Sheet, draft: Draft, marks: Record<string, { name: 
       maximum: draft.maximum === "" ? null : Number(draft.maximum),
       subject_id: draft.subjectId,
       exam_kind: draft.examType,
-      scope: { kind: draft.kind, item_ids: draft.kind === "subject" ? [] : draft.itemIds },
+      syllabus_item_ids: draft.syllabusItemIds,
     },
     groups: sheet.groups.length > 1 ? groups : {},
     names,

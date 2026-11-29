@@ -1,5 +1,7 @@
 const { spawn } = require("node:child_process");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
+const http = require("node:http");
 const https = require("node:https");
 const net = require("node:net");
 const os = require("node:os");
@@ -7,6 +9,7 @@ const path = require("node:path");
 
 const API_PORT = 8443;
 const MONGO_PORT = 27017;
+const WHATSAPP_PORT = 8765;
 
 function dataDirectory() {
   if (process.platform === "win32" && process.env.ProgramData) {
@@ -74,7 +77,51 @@ function pythonHome(pythonBin) {
   return null;
 }
 
+function ensureWhatsappToken(dataDir) {
+  ensureLayout(dataDir);
+  const tokenFile = path.join(dataDir, "whatsapp-token.txt");
+  if (fs.existsSync(tokenFile)) {
+    const existing = fs.readFileSync(tokenFile, "utf8").trim();
+    if (existing) return existing;
+  }
+  const token = crypto.randomBytes(32).toString("hex");
+  fs.writeFileSync(tokenFile, `${token}\n`, { encoding: "utf8", mode: 0o600 });
+  return token;
+}
+
+function probeWhatsappService(token) {
+  return new Promise((resolve) => {
+    const request = http.get(
+      {
+        host: "127.0.0.1",
+        port: WHATSAPP_PORT,
+        path: "/status",
+        timeout: 2000,
+        headers: { "X-Vay-WhatsApp-Token": token },
+      },
+      (response) => {
+        const chunks = [];
+        response.on("data", (chunk) => chunks.push(chunk));
+        response.on("end", () => {
+          try {
+            const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+            resolve(response.statusCode === 200 && body && body.service === "vay-whatsapp");
+          } catch {
+            resolve(false);
+          }
+        });
+      },
+    );
+    request.on("timeout", () => {
+      request.destroy();
+      resolve(false);
+    });
+    request.on("error", () => resolve(false));
+  });
+}
+
 function serviceEnvironment(paths, port, mongoPort = MONGO_PORT) {
+  const whatsappToken = ensureWhatsappToken(paths.dataDir);
   const env = withBinaryPath(paths.pythonBin, {
     ...process.env,
     MONGO_URL: mongoUrl(mongoPort),
@@ -89,6 +136,8 @@ function serviceEnvironment(paths, port, mongoPort = MONGO_PORT) {
     MONGO_TOOLS_DIR: paths.mongoToolsDir || path.dirname(paths.mongoBin || ""),
     VAY_PORT: String(port),
     VAY_MONGO_PORT: String(mongoPort),
+    WHATSAPP_SERVICE_URL: `http://127.0.0.1:${WHATSAPP_PORT}`,
+    WHATSAPP_SERVICE_TOKEN: whatsappToken,
   });
   for (const key of Object.keys(env)) {
     if (key === "ELECTRON_RUN_AS_NODE" || key.startsWith("ELECTRON_")) delete env[key];
@@ -152,7 +201,9 @@ function waitForPort(port, attempts = 80) {
 
 function ensureLayout(dataDir) {
   fs.mkdirSync(dataDir, { recursive: true });
-  for (const name of ["db", "logs", "files", "backups"]) fs.mkdirSync(path.join(dataDir, name), { recursive: true });
+  for (const name of ["db", "logs", "files", "backups", "whatsapp-auth"]) {
+    fs.mkdirSync(path.join(dataDir, name), { recursive: true });
+  }
 }
 
 function stopApi(dataDir) {
@@ -171,7 +222,7 @@ function appendLog(dataDir, message) {
 
 function readLogTail(dataDir, limit = 20) {
   const chunks = [];
-  for (const name of ["api.log", "mongo.log", "host.log"]) {
+  for (const name of ["api.log", "mongo.log", "whatsapp.log", "host.log"]) {
     const file = path.join(dataDir, "logs", name);
     try {
       if (!fs.existsSync(file)) continue;
@@ -276,8 +327,16 @@ function claimSupervisor(dataDir) {
   return true;
 }
 
+function stopWhatsapp(dataDir) {
+  stopWhatsappWatchdog();
+  stopPid(readPid(dataDir, "whatsapp"));
+  clearPid(dataDir, "whatsapp");
+}
+
 function stopHost(dataDir) {
+  stopWhatsappWatchdog();
   stopPid(readPid(dataDir, "api"));
+  stopWhatsapp(dataDir);
   stopPid(readPid(dataDir, "mongo"));
   const supervisor = readPid(dataDir, "supervisor");
   if (supervisor && supervisor !== process.pid) stopPid(supervisor);
@@ -436,18 +495,186 @@ async function ensureMongo(paths) {
   return startPackagedMongo(paths, MONGO_PORT);
 }
 
+function whatsappServiceReady(paths) {
+  const serviceDir = paths.whatsappServiceDir;
+  if (!serviceDir) return { ok: false, reason: "WhatsApp service path is not configured." };
+  const serverJs = path.join(serviceDir, "server.js");
+  if (!fs.existsSync(serverJs)) return { ok: false, reason: `Missing WhatsApp service: ${serverJs}` };
+  const dependency = path.join(serviceDir, "node_modules", "whatsapp-web.js");
+  if (!fs.existsSync(dependency)) {
+    return { ok: false, reason: "WhatsApp service dependencies are missing from this installation." };
+  }
+  return { ok: true, serviceDir, serverJs };
+}
+
+async function waitForWhatsappReady(token, attempts = 240) {
+  for (let left = attempts; left > 0; left -= 1) {
+    if (await probeWhatsappService(token)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  return false;
+}
+
+function resolveWhatsappChromePath(serviceDir) {
+  if (!serviceDir) return "";
+  const browsersRoot = path.join(serviceDir, ".browsers", "chrome");
+  if (!fs.existsSync(browsersRoot)) return "";
+  try {
+    const versions = fs.readdirSync(browsersRoot).sort().reverse();
+    for (const version of versions) {
+      const candidate = path.join(
+        browsersRoot,
+        version,
+        "chrome-mac-arm64",
+        "Google Chrome for Testing.app",
+        "Contents",
+        "MacOS",
+        "Google Chrome for Testing",
+      );
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+let whatsappWatchdogTimer = null;
+let whatsappWatchdogBusy = false;
+
+async function ensureWhatsappAlive(paths) {
+  if (whatsappWatchdogBusy) return;
+  whatsappWatchdogBusy = true;
+  try {
+    const token = ensureWhatsappToken(paths.dataDir);
+    if (await probeWhatsappService(token)) return;
+    appendLog(paths.dataDir, "WhatsApp service is down; attempting restart.");
+    const existing = readPid(paths.dataDir, "whatsapp");
+    if (existing && !processAlive(existing)) clearPid(paths.dataDir, "whatsapp");
+    await startWhatsappService(paths, { required: false, fromWatchdog: true });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    appendLog(paths.dataDir, `WhatsApp watchdog restart failed: ${message}`);
+  } finally {
+    whatsappWatchdogBusy = false;
+  }
+}
+
+function startWhatsappWatchdog(paths) {
+  if (whatsappWatchdogTimer) return;
+  whatsappWatchdogTimer = setInterval(() => {
+    ensureWhatsappAlive(paths).catch(() => {});
+  }, 15000);
+  if (typeof whatsappWatchdogTimer.unref === "function") whatsappWatchdogTimer.unref();
+}
+
+function stopWhatsappWatchdog() {
+  if (!whatsappWatchdogTimer) return;
+  clearInterval(whatsappWatchdogTimer);
+  whatsappWatchdogTimer = null;
+}
+
+async function startWhatsappService(paths, { required = false, fromWatchdog = false } = {}) {
+  const check = whatsappServiceReady(paths);
+  if (!check.ok) {
+    appendLog(paths.dataDir, `${check.reason} Scholarship WhatsApp send will be unavailable.`);
+    if (required) throw new Error(check.reason);
+    return { owned: false, ready: false };
+  }
+  const token = ensureWhatsappToken(paths.dataDir);
+  const existing = readPid(paths.dataDir, "whatsapp");
+  if (existing && processAlive(existing) && (await probeWhatsappService(token))) {
+    appendLog(paths.dataDir, `Using the WhatsApp service already running on 127.0.0.1:${WHATSAPP_PORT}.`);
+    if (!fromWatchdog) startWhatsappWatchdog(paths);
+    return { owned: true, ready: true };
+  }
+  if (existing && !processAlive(existing)) clearPid(paths.dataDir, "whatsapp");
+  if (await portOpen(WHATSAPP_PORT)) {
+    if (await probeWhatsappService(token)) {
+      appendLog(paths.dataDir, `WhatsApp service already running on 127.0.0.1:${WHATSAPP_PORT}.`);
+      clearPid(paths.dataDir, "whatsapp");
+      if (!fromWatchdog) startWhatsappWatchdog(paths);
+      return { owned: false, ready: true };
+    }
+    const message =
+      `Port ${WHATSAPP_PORT} is in use by something that is not the Vay Tutor WhatsApp service.`;
+    appendLog(paths.dataDir, message);
+    if (required) throw new Error(message);
+    return { owned: false, ready: false };
+  }
+
+  appendLog(paths.dataDir, `Starting WhatsApp service on 127.0.0.1:${WHATSAPP_PORT}.`);
+  fs.mkdirSync(path.join(paths.dataDir, "whatsapp-auth"), { recursive: true });
+  const chromePath = resolveWhatsappChromePath(check.serviceDir);
+  const env = {
+    ...process.env,
+    WHATSAPP_SERVICE_PORT: String(WHATSAPP_PORT),
+    WHATSAPP_DATA_DIR: paths.dataDir,
+    DATA_DIR: paths.dataDir,
+    WHATSAPP_SERVICE_TOKEN: token,
+    ELECTRON_RUN_AS_NODE: "1",
+  };
+  if (chromePath) env.WHATSAPP_CHROME_PATH = chromePath;
+  for (const key of Object.keys(env)) {
+    if (key !== "ELECTRON_RUN_AS_NODE" && key.startsWith("ELECTRON_")) delete env[key];
+  }
+  const child = spawnLogged(
+    process.execPath,
+    [check.serverJs],
+    env,
+    path.join(paths.dataDir, "logs", "whatsapp.log"),
+    check.serviceDir,
+  );
+  rememberPid(paths.dataDir, "whatsapp", child.pid);
+  try {
+    const ready = await waitForWhatsappReady(token, 240);
+    if (!ready) {
+      throw new Error(`WhatsApp service on port ${WHATSAPP_PORT} did not become ready.`);
+    }
+    appendLog(paths.dataDir, `WhatsApp service is ready on 127.0.0.1:${WHATSAPP_PORT}.`);
+    if (!fromWatchdog) startWhatsappWatchdog(paths);
+    return { owned: true, ready: true };
+  } catch (error) {
+    if (child.spawnError) {
+      const message = `WhatsApp service failed to start: ${child.spawnError.message}`;
+      appendLog(paths.dataDir, message);
+      if (required) throw new Error(message);
+      return { owned: true, ready: false };
+    }
+    if (child.exitCode !== null) {
+      const message = `WhatsApp service exited before it became ready (code ${child.exitCode}).`;
+      appendLog(paths.dataDir, message);
+      if (required) throw readinessError(paths.dataDir, message);
+      return { owned: true, ready: false };
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    appendLog(paths.dataDir, `WhatsApp service did not become ready: ${message}`);
+    if (required) throw readinessError(paths.dataDir, message);
+    return { owned: true, ready: false };
+  }
+}
+
 async function startHost(paths) {
   ensureLayout(paths.dataDir);
   appendLog(paths.dataDir, "Starting the institute.");
   appendLog(paths.dataDir, `Python binary: ${paths.pythonBin}`);
   appendLog(paths.dataDir, `Backend: ${paths.backendDir}`);
   appendLog(paths.dataDir, `Frontend: ${paths.frontendDir}`);
+  appendLog(paths.dataDir, `WhatsApp service: ${paths.whatsappServiceDir || "(missing)"}`);
   for (const file of [paths.pythonBin, path.join(paths.backendDir, "app", "main.py"), path.join(paths.frontendDir, "index.html")]) {
     if (!fs.existsSync(file)) throw new Error(`Missing packaged file: ${file}`);
+  }
+  if (paths.packaged) {
+    const check = whatsappServiceReady(paths);
+    if (!check.ok) {
+      appendLog(paths.dataDir, `${check.reason} Scholarship WhatsApp send will be unavailable until reinstall.`);
+    }
   }
   const { certPath } = ensureCertificate(paths.dataDir);
   trustCertificate(certPath);
   const mongo = await ensureMongo(paths);
+  // Never block the whole institute on WhatsApp; scholarship send degrades if it fails.
+  const whatsapp = await startWhatsappService(paths, { required: false });
   let port = API_PORT;
   if (!(await health(port))) {
     if (await portOpen(port)) port = await nextPort(port + 1);
@@ -467,13 +694,20 @@ async function startHost(paths) {
   }
   const certificate = path.join(paths.dataDir, "vay-tutor.cer");
   fs.writeFileSync(path.join(paths.dataDir, "port.txt"), String(port));
-  writeConnectNote(paths.dataDir, port, certificate, mongo);
+  writeConnectNote(paths.dataDir, port, certificate, mongo, whatsapp);
   appendLog(paths.dataDir, `Ready at https://127.0.0.1:${port}`);
   installLoginAgent(paths.dataDir);
-  return { origin: `https://127.0.0.1:${port}`, port, certificate, mongoOwned: mongo.owned, mongoPort: mongo.port };
+  return {
+    origin: `https://127.0.0.1:${port}`,
+    port,
+    certificate,
+    mongoOwned: mongo.owned,
+    mongoPort: mongo.port,
+    whatsappReady: Boolean(whatsapp?.ready),
+  };
 }
 
-function writeConnectNote(dataDir, port, certificate, mongo) {
+function writeConnectNote(dataDir, port, certificate, mongo, whatsapp = null) {
   const lines = [`This computer: https://127.0.0.1:${port}`];
   for (const name of certificateNames()) {
     if (name.ip && name.ip !== "127.0.0.1") lines.push(`Other computers: https://${name.ip}:${port}`);
@@ -483,6 +717,11 @@ function writeConnectNote(dataDir, port, certificate, mongo) {
     lines.push(`MongoDB was started by Vay Tutor on 127.0.0.1:${mongo.port}.`);
   } else {
     lines.push(`MongoDB was already running on 127.0.0.1:${mongo.port}; Vay Tutor is using that instance.`);
+  }
+  if (whatsapp?.ready) {
+    lines.push(`WhatsApp service is listening on 127.0.0.1:${WHATSAPP_PORT}.`);
+  } else {
+    lines.push("WhatsApp service is not ready; scholarship marksheet send will be unavailable until it starts.");
   }
   fs.writeFileSync(path.join(dataDir, "connect.txt"), `${lines.join("\r\n")}\r\n`);
 }
@@ -530,6 +769,7 @@ async function waitUntilHealthy(dataDir, port, child = null) {
 module.exports = {
   API_PORT,
   MONGO_PORT,
+  WHATSAPP_PORT,
   apiArguments,
   certificateNames,
   claimSupervisor,
@@ -543,8 +783,15 @@ module.exports = {
   removeLoginAgent,
   serviceEnvironment,
   startHost,
+  ensureWhatsappToken,
+  probeWhatsappService,
+  startWhatsappService,
+  startWhatsappWatchdog,
   stopApi,
   stopHost,
+  stopWhatsapp,
+  stopWhatsappWatchdog,
   supervisorProfileDirectory,
+  whatsappServiceReady,
   whenReady,
 };

@@ -1211,6 +1211,7 @@ export function StudentPage() {
               {visibleTab === "progress" ? (
                 <>
                   <h2>Published results</h2>
+                  {/* Graded online sittings with a subject project into marksheets; no separate attempt list API here. */}
                   {progressNeedsChoice ? <p>Select an enrollment to see its published results.</p> : null}
                   {!progressNeedsChoice && scopedAssessments.length === 0 ? <p>No published results for this enrollment.</p> : null}
                   {!progressNeedsChoice && scopedAssessments.length > 0 ? (

@@ -43,6 +43,8 @@ const GROUPS: Group[] = [
     items: [
       { to: "/ecr", label: "ECR", action: "marksheet.view", icon: "ecr" },
       { to: "/marksheets", label: "Marksheets", action: "marksheet.view", icon: "marksheet" },
+      { to: "/online-assessments", label: "Online", action: "marksheet.view", icon: "marksheet" },
+      { to: "/scholarship", label: "Scholarship", action: "scholarship.view", icon: "marksheet" },
     ],
   },
   {

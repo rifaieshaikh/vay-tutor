@@ -11,9 +11,10 @@
     "bump:major": "node ../scripts/bump-version.js --major",
     "bump:minor": "node ../scripts/bump-version.js --minor",
     "bump:patch": "node ../scripts/bump-version.js --patch",
-    "dist": "electron-builder",
-    "dist:win": "electron-builder --win --x64",
-    "dist:mac": "electron-builder --mac"
+    "stage": "node ../scripts/stage-full.js",
+    "dist": "node ../scripts/stage-full.js && electron-builder",
+    "dist:win": "node ../scripts/stage-full.js --platform=win32 && electron-builder --win --x64",
+    "dist:mac": "node ../scripts/stage-full.js --platform=darwin && electron-builder --mac"
   },
   "dependencies": {
     "selfsigned": "2.4.1"
@@ -54,6 +55,10 @@
       {
         "from": "resources/frontend",
         "to": "frontend"
+      },
+      {
+        "from": "resources/whatsapp-service",
+        "to": "whatsapp-service"
       }
     ],
     "asar": true,

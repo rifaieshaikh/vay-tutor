@@ -16,3 +16,6 @@ desktop/host/resources/
 desktop/host/release/
 desktop/host/.cache/
 *.log
+
+# Puppeteer Chrome downloads for local WhatsApp sidecar
+desktop/host/whatsapp-service/.browsers/

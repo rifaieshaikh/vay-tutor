@@ -32,6 +32,9 @@ ACTIONS = (
     "grant.manage",
     "audit.view",
     "backup.admin",
+    "scholarship.view",
+    "scholarship.upload",
+    "scholarship.send",
 )
 
 ROLE_TEMPLATES: dict[str, tuple[str, ...]] = {
@@ -54,6 +57,9 @@ ROLE_TEMPLATES: dict[str, tuple[str, ...]] = {
         "catalog.correct",
         "catalog.manage",
         "audit.view",
+        "scholarship.view",
+        "scholarship.upload",
+        "scholarship.send",
     ),
     "academic_coordinator": (
         "dashboard.view",
@@ -67,6 +73,9 @@ ROLE_TEMPLATES: dict[str, tuple[str, ...]] = {
         "marksheet.withdraw",
         "progress_card.view",
         "catalog.correct",
+        "scholarship.view",
+        "scholarship.upload",
+        "scholarship.send",
     ),
     "teacher": (
         "dashboard.view",

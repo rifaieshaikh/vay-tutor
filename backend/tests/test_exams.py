@@ -59,6 +59,16 @@ def plain_workbook() -> bytes:
     return buffer.getvalue()
 
 
+def _publish_syllabus(client, course_id: str, *titles: str) -> list[str]:
+    """Publish the course syllabus and return the item ids with those titles."""
+    state = client.get(f"/api/v1/courses/{course_id}/syllabus")
+    assert state.status_code == 200, state.text
+    published = client.post(f"/api/v1/courses/{course_id}/syllabus/publish")
+    assert published.status_code == 200, published.text
+    ids = {item["title"]: item["id"] for item in state.json()["items"]}
+    return [ids[title] for title in titles]
+
+
 def _enroll(database, institute_id: str, batch_id: str, branch_id: str, course_id: str, display_name: str) -> None:
     student_id = str(ObjectId())
     database.students.insert_one({
@@ -132,22 +142,35 @@ def test_curriculum_types_part_items_and_exam_register(client):
         json={"course_id": other_course.json()["id"], "name": "Other"},
     ).json()["id"]
 
-    mixed = client.post("/api/v1/exams", json={
-        "title": "Mixed",
+    course_id = course.json()["id"]
+    first_item = next(
+        item["id"] for item in client.get(f"/api/v1/courses/{course_id}/syllabus").json()["items"]
+        if item["title"] == "Bank reconciliation"
+    )
+    unpublished = client.post("/api/v1/exams", json={
+        "title": "Unpublished",
         "exam_date": "2026-10-01",
         "maximum": 20,
         "subject_id": subject_id,
-        "scope": {"kind": "chapter", "item_ids": [first.json()["id"], module.json()["id"]]},
+        "syllabus_item_ids": [first_item],
         "batch_ids": [morning],
     })
-    assert mixed.status_code == 422
-    assert mixed.json()["error"]["code"] == "exam.scope"
+    assert unpublished.status_code == 422
+    assert unpublished.json()["error"]["code"] == "syllabus.unpublished"
+    chapter_items = _publish_syllabus(client, course_id, "Bank reconciliation", "Depreciation", "Direct tax", "Accounting")
+    assert client.post("/api/v1/exams", json={
+        "title": "No coverage",
+        "exam_date": "2026-10-01",
+        "maximum": 20,
+        "subject_id": subject_id,
+        "batch_ids": [morning],
+    }).status_code == 422
     wrong_course = client.post("/api/v1/exams", json={
         "title": "Wrong course",
         "exam_date": "2026-10-01",
         "maximum": 20,
         "subject_id": subject_id,
-        "scope": {"kind": "chapter", "item_ids": [first.json()["id"], second.json()["id"]]},
+        "syllabus_item_ids": chapter_items[:2],
         "batch_ids": [morning, other],
     })
     assert wrong_course.status_code == 422
@@ -158,7 +181,7 @@ def test_curriculum_types_part_items_and_exam_register(client):
         "exam_date": "2026-10-01",
         "maximum": 20,
         "subject_id": subject_id,
-        "scope": {"kind": "chapter", "item_ids": [first.json()["id"], second.json()["id"]]},
+        "syllabus_item_ids": chapter_items[:2],
         "batch_ids": [morning, evening],
     })
     assert created.status_code == 200, created.text
@@ -170,7 +193,7 @@ def test_curriculum_types_part_items_and_exam_register(client):
         matches = [item for item in listed.json()["items"] if item["id"] == exam_id]
         assert len(matches) == 1
         assert "Bank reconciliation" in matches[0]["scope_label"]
-        assert matches[0]["scope_kind"] == "chapter"
+        assert matches[0]["scope_kind"] == "syllabus"
         assert matches[0]["marksheet_status"] == "draft"
     listed_batches = client.get("/api/v1/exams/batches")
     assert listed_batches.status_code == 200, listed_batches.text
@@ -241,7 +264,7 @@ def test_curriculum_types_part_items_and_exam_register(client):
         "exam_date": "2026-10-02",
         "maximum": 20,
         "subject_id": subject_id,
-        "scope": {"kind": "subject", "item_ids": []},
+        "syllabus_item_ids": chapter_items[3:],
         "batch_ids": [evening],
     })
     assert second_exam.status_code == 200, second_exam.text
@@ -280,12 +303,13 @@ def test_exam_create_seeds_roster_and_metadata_patch(client):
     _enroll(database, institute_id, batch, branch, course, "Ada Lovelace")
     _enroll(database, institute_id, batch, branch, course, "Grace Hopper")
 
+    root_item, paper_item = _publish_syllabus(client, course, "Accounting", "Paper 1")
     created = client.post("/api/v1/exams", json={
         "title": "Morning unit",
         "exam_date": "2026-11-01",
         "maximum": 50,
         "subject_id": subject,
-        "scope": {"kind": "subject", "item_ids": []},
+        "syllabus_item_ids": [root_item],
         "exam_kind": exam_type,
         "batch_ids": [batch],
     })
@@ -328,13 +352,19 @@ def test_exam_create_seeds_roster_and_metadata_patch(client):
         "exam_date": "2026-11-03",
         "maximum": 25,
         "subject_id": subject,
-        "scope": {"kind": "paper", "item_ids": [paper]},
+        "syllabus_item_ids": [paper_item],
         "exam_kind": exam_type,
         "batch_ids": [batch],
     })
     assert paper_exam.status_code == 200, paper_exam.text
     paper_sheet = client.get(f"/api/v1/marksheets/{paper_exam.json()['marksheet_id']}").json()
-    assert paper_sheet["scope"]["kind"] == "paper"
+    assert paper_sheet["scope"]["kind"] == "syllabus"
     assert paper_sheet["scope"]["item_ids"] == [paper]
     assert paper_sheet["paper_id"] == paper
     assert "Paper 1" in (paper_sheet.get("scope_item_names") or [])
+    assert "Paper 1" in (paper_sheet.get("coverage_label") or "")
+    listed = client.get("/api/v1/marksheets", params={"subject_id": subject}).json()["items"]
+    row = next(item for item in listed if item["id"] == paper_exam.json()["marksheet_id"])
+    assert row["exam_id"] == paper_exam.json()["id"]
+    assert "Paper 1" in (row.get("coverage_label") or "")
+    assert paper_item in (row.get("syllabus_item_ids") or [])

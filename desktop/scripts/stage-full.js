@@ -285,6 +285,28 @@ async function stagePythonDarwin() {
   }
 }
 
+function stageWhatsappService() {
+  const source = path.join(host, "whatsapp-service");
+  const destination = path.join(resources, "whatsapp-service");
+  if (!fs.existsSync(path.join(source, "package.json"))) {
+    throw new Error("desktop/host/whatsapp-service is missing.");
+  }
+  if (!fs.existsSync(path.join(source, "node_modules", "whatsapp-web.js"))) {
+    const lock = path.join(source, "package-lock.json");
+    run("npm", [fs.existsSync(lock) ? "ci" : "install", "--omit=dev"], source);
+  }
+  if (!fs.existsSync(path.join(source, "node_modules", "whatsapp-web.js"))) {
+    throw new Error("WhatsApp service dependencies failed to install.");
+  }
+  fs.rmSync(destination, { recursive: true, force: true });
+  copyTree(source, destination, (name) =>
+    name === ".wwebjs_cache" || name === ".wwebjs_auth" || name === ".DS_Store",
+  );
+  if (!fs.existsSync(path.join(destination, "server.js"))) {
+    throw new Error("Staged WhatsApp service is incomplete.");
+  }
+}
+
 function stageApp() {
   if (!fs.existsSync(path.join(repo, "frontend", "node_modules"))) run("npm", ["ci"], path.join(repo, "frontend"));
   run("npm", ["run", "build"], path.join(repo, "frontend"));
@@ -292,6 +314,7 @@ function stageApp() {
   fs.rmSync(path.join(resources, "frontend"), { recursive: true, force: true });
   copyTree(path.join(repo, "backend", "app"), path.join(resources, "backend", "app"), (name) => name === "__pycache__" || name.endsWith(".pyc"));
   copyTree(path.join(repo, "frontend", "dist"), path.join(resources, "frontend"), () => false);
+  stageWhatsappService();
 }
 
 async function stageRedist() {

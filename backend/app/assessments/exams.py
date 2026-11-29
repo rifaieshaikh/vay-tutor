@@ -9,7 +9,8 @@ from bson import ObjectId
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.academics.curriculum import active_exam_type, active_kind, public_exam_types, public_kinds
+from app.academics.curriculum import active_exam_type, public_exam_types, public_kinds
+from app.academics.syllabus import resolve_syllabus_scope, syllabus_titles
 from app.acl import allows
 from app.deps import current_user, db, write_audit
 from app.errors import AppError
@@ -20,19 +21,13 @@ router = APIRouter(prefix="/api/v1")
 _MAX_BYTES = 25 * 1024 * 1024
 
 
-class ExamScope(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    kind: str
-    item_ids: list[str] = Field(default_factory=list)
-
-
 class ExamCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     title: str = ""
     exam_date: str = ""
     maximum: float = Field(gt=0)
     subject_id: str
-    scope: ExamScope
+    syllabus_item_ids: list[str] = Field(min_length=1)
     batch_ids: list[str] = Field(min_length=1)
     exam_kind: str = ""
 
@@ -43,6 +38,7 @@ class ExamPatch(BaseModel):
     maximum: float | None = Field(default=None, gt=0)
     exam_date: str | None = None
     exam_kind: str | None = None
+    syllabus_item_ids: list[str] | None = None
 
 
 def _now() -> datetime:
@@ -86,11 +82,26 @@ async def _visible_batches(request: Request, user: dict) -> list[dict]:
     return [row for row in rows if _can(user, "marksheet.view", row)]
 
 
-def _scope_label(exam: dict, kind_labels: dict[str, str], names: dict[str, str]) -> str:
+async def _syllabus_titles(database, exams: list[dict]) -> dict[str, str]:
+    ids = list({item for exam in exams for item in exam.get("syllabus_item_ids") or []})
+    if not ids:
+        return {}
+    return await syllabus_titles(database, ids)
+
+
+def _scope_label(
+    exam: dict, kind_labels: dict[str, str], names: dict[str, str], syllabus_titles: dict[str, str] | None = None
+) -> str:
     scope = exam.get("scope") or {}
     if scope.get("kind") == "subject":
         return "Whole subject"
-    label = kind_labels.get(scope.get("kind") or "", scope.get("kind") or "Items")
+    label = "Syllabus" if scope.get("kind") == "syllabus" else kind_labels.get(
+        scope.get("kind") or "", scope.get("kind") or "Items"
+    )
+    linked = [(syllabus_titles or {}).get(item, "") for item in exam.get("syllabus_item_ids") or []]
+    linked = [item for item in linked if item]
+    if linked:
+        return f"{label}: {', '.join(linked)}"
     chosen = [names.get(item, "") for item in scope.get("item_ids") or []]
     chosen = [item for item in chosen if item]
     if not chosen:
@@ -189,6 +200,7 @@ async def list_exams(request: Request, batch_id: str = "") -> dict:
         for item in await database.branches.find({"institute_id": user["institute_id"]}).to_list(length=200)
     }
     exams = await database.exams.find({"institute_id": user["institute_id"], "batch_ids": batch_id}).to_list(length=500)
+    syllabus_titles = await _syllabus_titles(database, exams)
     enrolled = await database.enrollments.find(
         {"institute_id": user["institute_id"], "batch_id": batch_id}
     ).to_list(length=5000)
@@ -238,7 +250,8 @@ async def list_exams(request: Request, batch_id: str = "") -> dict:
             "subject_id": exam.get("subject_id") or "",
             "subject_name": names.get(exam.get("subject_id"), ""),
             "scope_kind": (exam.get("scope") or {}).get("kind") or exam.get("exam_type") or "subject",
-            "scope_label": _scope_label(exam, kind_labels, names),
+            "scope_label": _scope_label(exam, kind_labels, names, syllabus_titles),
+            "syllabus_item_ids": list(exam.get("syllabus_item_ids") or []),
             "exam_kind": exam.get("exam_kind") or "",
             "marksheet_id": exam.get("marksheet_id") or "",
             "marksheet_status": sheet.get("status") or "draft",
@@ -296,21 +309,9 @@ async def create_exam(request: Request, body: ExamCreate) -> dict:
     exam_date = _date(body.exam_date)
     database = db(request)
     institute = await database.institutes.find_one({"_id": user["institute_id"]})
-    kinds = public_kinds((institute or {}).get("curriculum_kinds"))
     exam_kind = body.exam_kind.strip()
     if exam_kind and active_exam_type(public_exam_types((institute or {}).get("exam_types")), exam_kind) is None:
         raise AppError(422, "exam.type", "Choose an exam type.", field="exam_kind")
-    scope_kind = body.scope.kind.strip()
-    item_ids = list(dict.fromkeys(body.scope.item_ids))
-    if scope_kind == "subject":
-        if item_ids:
-            raise AppError(422, "exam.scope", "A subject exam does not list separate items.", field="scope")
-    else:
-        kind = active_kind(kinds, scope_kind)
-        if kind is None:
-            raise AppError(422, "exam.scope", "Choose a subject partition.", field="scope")
-        if not item_ids:
-            raise AppError(422, "exam.scope", "Choose at least one item.", field="scope")
     batch_ids = list(dict.fromkeys(body.batch_ids))
     batches = await database.batches.find(
         {"_id": {"$in": batch_ids}, "institute_id": user["institute_id"]}
@@ -330,21 +331,11 @@ async def create_exam(request: Request, body: ExamCreate) -> dict:
     })
     if subject is None:
         raise AppError(422, "exam.subject", "Choose a subject on this course.", field="subject_id")
-    paper_id = ""
-    if scope_kind == "paper" or (scope_kind != "subject" and active_kind(kinds, scope_kind)["storage"] == "paper"):
-        found = await database.papers.find({
-            "_id": {"$in": item_ids},
-            "institute_id": user["institute_id"],
-            "subject_id": subject["_id"],
-        }).to_list(length=len(item_ids))
-        if len(found) != len(item_ids):
-            raise AppError(422, "exam.scope", "Choose items of one type from this subject.", field="scope")
-        if len(item_ids) == 1:
-            paper_id = item_ids[0]
-    elif scope_kind != "subject":
-        units = {unit.get("id"): unit.get("kind") for unit in subject.get("units") or []}
-        if any(units.get(item) != scope_kind for item in item_ids):
-            raise AppError(422, "exam.scope", "Choose items of one type from this subject.", field="scope")
+    resolved = await resolve_syllabus_scope(database, course_id, body.syllabus_item_ids, subject["_id"])
+    scope_kind = resolved["scope"]["kind"]
+    item_ids = list(resolved["scope"]["item_ids"])
+    paper_id = resolved["paper_id"]
+    syllabus_item_ids = list(resolved["syllabus_item_ids"])
     for batch in batches:
         if batch.get("archived"):
             raise AppError(422, "batch.archived", "This batch is archived.")
@@ -365,6 +356,7 @@ async def create_exam(request: Request, body: ExamCreate) -> dict:
         "exam_date": exam_date,
         "maximum": body.maximum,
         "scope": {"kind": scope_kind, "item_ids": item_ids},
+        "syllabus_item_ids": syllabus_item_ids,
         "batch_ids": batch_ids,
         "paper_id": paper_id,
         "exam_type": scope_kind,
@@ -611,7 +603,8 @@ async def get_exam(request: Request, exam_id: str) -> dict:
         "subject_name": (subject or {}).get("name") or "",
         "course_id": exam.get("course_id") or "",
         "scope": exam.get("scope") or {"kind": "subject", "item_ids": []},
-        "scope_label": _scope_label(exam, kind_labels, names),
+        "syllabus_item_ids": list(exam.get("syllabus_item_ids") or []),
+        "scope_label": _scope_label(exam, kind_labels, names, await _syllabus_titles(database, [exam])),
         "paper_id": exam.get("paper_id") or "",
         "batch_ids": exam.get("batch_ids") or [],
         "batches": [
@@ -667,13 +660,29 @@ async def patch_exam(request: Request, exam_id: str, body: ExamPatch) -> dict:
         if active_exam_type(public_exam_types((institute or {}).get("exam_types")), exam_kind) is None:
             raise AppError(422, "exam.type", "Choose an exam type.", field="exam_kind")
         changes["exam_kind"] = exam_kind
+    if body.syllabus_item_ids is not None:
+        resolved = await resolve_syllabus_scope(
+            database, exam.get("course_id") or "", body.syllabus_item_ids, subject_id
+        )
+        for batch in batches:
+            if not _can(user, "marksheet.upload", batch, subject_id, resolved["paper_id"], fields_only=False):
+                raise AppError(403, "auth.forbidden", "You do not have permission for that action.")
+        changes["scope"] = resolved["scope"]
+        changes["syllabus_item_ids"] = resolved["syllabus_item_ids"]
+        changes["paper_id"] = resolved["paper_id"]
+        changes["exam_type"] = resolved["scope"]["kind"]
+        result_updates["paper_id"] = changes["paper_id"]
+        result_updates["exam_type"] = changes["exam_type"]
     if not changes:
         return {"id": exam_id}
-    sheet_changes = {key: value for key, value in changes.items() if key != "title_key"}
+    mirrored = {key: value for key, value in changes.items() if key not in ("title_key", "scope", "syllabus_item_ids")}
     await database.exams.update_one({"_id": exam_id}, {"$set": changes})
-    if sheet_changes:
-        await database.marksheets.update_one({"_id": exam.get("marksheet_id")}, {"$set": sheet_changes})
-    await database.assessments.update_one({"_id": exam.get("assessment_id")}, {"$set": changes})
+    if mirrored:
+        await database.marksheets.update_one({"_id": exam.get("marksheet_id")}, {"$set": mirrored})
+    await database.assessments.update_one(
+        {"_id": exam.get("assessment_id")},
+        {"$set": {key: value for key, value in changes.items() if key not in ("scope", "syllabus_item_ids")}},
+    )
     if result_updates and exam.get("marksheet_id"):
         await database.results.update_many(
             {"marksheet_id": exam["marksheet_id"]},

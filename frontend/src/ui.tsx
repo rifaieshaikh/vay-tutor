@@ -145,3 +145,50 @@ export function Icon({ name }: { name: "view" | "view-off" | "edit" | "card" | "
     </svg>
   );
 }
+
+export function MultiSelect({
+  ariaLabel,
+  emptyLabel,
+  options,
+  values,
+  invalid = false,
+  disabled = false,
+  onChange,
+}: {
+  ariaLabel: string;
+  emptyLabel: string;
+  options: { id: string; name: string }[];
+  values: string[];
+  invalid?: boolean;
+  disabled?: boolean;
+  onChange: (ids: string[]) => void;
+}) {
+  const selected = options.filter((item) => values.includes(item.id));
+  const summary = selected.length === 0
+    ? emptyLabel
+    : selected.length <= 2
+      ? selected.map((item) => item.name).join(", ")
+      : `${selected.length} selected`;
+  return (
+    <details className={`multi-select${invalid ? " invalid" : ""}${disabled ? " is-disabled" : ""}`}>
+      <summary aria-label={ariaLabel}>{summary}</summary>
+      <div className="multi-select-menu" role="group" aria-label={ariaLabel}>
+        {options.length === 0 ? <p className="meta">Nothing to choose yet.</p> : null}
+        {options.map((item) => {
+          const checked = values.includes(item.id);
+          return (
+            <label key={item.id} className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={checked}
+                disabled={disabled}
+                onChange={() => onChange(checked ? values.filter((id) => id !== item.id) : [...values, item.id])}
+              />
+              {item.name}
+            </label>
+          );
+        })}
+      </div>
+    </details>
+  );
+}

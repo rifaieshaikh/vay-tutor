@@ -1059,6 +1059,14 @@ async def download_file(request: Request, file_id: str):
         if not any("marksheet.view" in grant["actions"] for grant in user["grants"]):
             raise AppError(404, "not_found", "That record was not found.")
         return FileResponse(file_doc["path"], filename=file_doc.get("filename") or "marklist.xlsx")
+    if file_doc.get("kind") == "scholarship_marksheet":
+        if not any("scholarship.view" in grant["actions"] for grant in user["grants"]):
+            raise AppError(404, "not_found", "That record was not found.")
+        return FileResponse(
+            file_doc["path"],
+            filename=file_doc.get("filename") or "scholarship-marksheet.jpg",
+            media_type="image/jpeg",
+        )
     action = "export.pdf" if file_doc["kind"] == "report_pdf" else "export.xlsx"
     scope = file_doc.get("scope") or {}
     if not allows(user["grants"], action, scope):

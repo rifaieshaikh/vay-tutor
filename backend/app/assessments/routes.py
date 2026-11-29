@@ -14,6 +14,7 @@ from fastapi.responses import StreamingResponse
 from openpyxl import Workbook
 from pydantic import BaseModel, Field
 
+from app.academics.syllabus import syllabus_titles
 from app.acl import allows
 from app.deps import current_user, db, write_audit
 from app.errors import AppError
@@ -983,11 +984,6 @@ async def list_marksheets(
         if not marksheet_visible(user, sheet):
             continue
         summary = _marksheet_summary(sheet)
-        haystack = " ".join(
-            str(summary.get(field) or "") for field in ("title", "source_file", "source_sheet")
-        ).casefold()
-        if q and q.casefold() not in haystack and sheet["_id"] not in named_sheets:
-            continue
         for field, key in (("uploader_id", "uploader_name"), ("reviewer_id", "reviewer_name")):
             person_id = sheet.get(field)
             if person_id and person_id not in names:
@@ -995,6 +991,17 @@ async def list_marksheets(
                 names[person_id] = person["name"] if person else ""
             summary[key] = names.get(person_id, "")
         items.append(summary)
+    await _attach_marksheet_coverage(db(request), items)
+    if q:
+        needle = q.casefold()
+        items = [
+            item for item in items
+            if item["id"] in named_sheets
+            or needle in " ".join(
+                str(item.get(field) or "")
+                for field in ("title", "source_file", "source_sheet", "coverage_label")
+            ).casefold()
+        ]
     items.sort(
         key=lambda item: str(item.get(sort if sort in {"exam_date", "status", "title"} else "title") or "").casefold()
     )
@@ -1314,6 +1321,7 @@ def _marksheet_summary(sheet: dict) -> dict:
         "batch_ids": sheet.get("batch_ids") or [],
         "exam_date": sheet.get("exam_date"),
         "exam_type": sheet.get("exam_type"),
+        "exam_kind": sheet.get("exam_kind") or "",
         "maximum": sheet.get("maximum"),
         "source_file": sheet.get("source_file"),
         "source_sheet": sheet.get("source_sheet"),
@@ -1321,4 +1329,54 @@ def _marksheet_summary(sheet: dict) -> dict:
         "revision": sheet.get("revision") or sheet.get("active_revision"),
         "active_revision": sheet.get("active_revision"),
         "edit_version": sheet.get("edit_version", 0),
+        "exam_id": "",
+        "syllabus_item_ids": [],
+        "syllabus_item_names": [],
+        "coverage_label": "",
     }
+
+
+def _coverage_from_exam(exam: dict, titles: dict[str, str]) -> tuple[list[str], list[str], str]:
+    ids = list(exam.get("syllabus_item_ids") or [])
+    names = [titles.get(item_id) or "" for item_id in ids]
+    named = [name for name in names if name]
+    scope = exam.get("scope") or {}
+    if scope.get("kind") == "subject":
+        return ids, names, "Whole subject"
+    if named:
+        return ids, names, f"Syllabus: {', '.join(named)}"
+    if ids:
+        return ids, names, f"Syllabus: {len(ids)} item{'s' if len(ids) != 1 else ''}"
+    return ids, names, ""
+
+
+async def _attach_marksheet_coverage(database, items: list[dict]) -> None:
+    if not items:
+        return
+    sheet_ids = [item["id"] for item in items]
+    exams = await database.exams.find({"marksheet_id": {"$in": sheet_ids}}).to_list(length=len(sheet_ids))
+    by_sheet = {row["marksheet_id"]: row for row in exams}
+    titles = await syllabus_titles(
+        database,
+        [item_id for exam in exams for item_id in exam.get("syllabus_item_ids") or []],
+    )
+    paper_ids = [
+        item["paper_id"]
+        for item in items
+        if item.get("paper_id") and not (by_sheet.get(item["id"]) or {}).get("syllabus_item_ids")
+    ]
+    papers = {
+        row["_id"]: row.get("name") or ""
+        for row in await database.papers.find({"_id": {"$in": paper_ids}}).to_list(length=len(paper_ids))
+    } if paper_ids else {}
+    for item in items:
+        exam = by_sheet.get(item["id"])
+        if exam:
+            item["exam_id"] = exam["_id"]
+            item["exam_kind"] = exam.get("exam_kind") or item.get("exam_kind") or ""
+            ids, names, label = _coverage_from_exam(exam, titles)
+            item["syllabus_item_ids"] = ids
+            item["syllabus_item_names"] = names
+            item["coverage_label"] = label
+        elif item.get("paper_id"):
+            item["coverage_label"] = papers.get(item["paper_id"]) or "Paper"

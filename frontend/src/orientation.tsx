@@ -39,6 +39,27 @@ const RULES: [RegExp, Crumb[]][] = [
     { label: "Assessments", to: "/marksheets" },
     { label: "Marksheets" },
   ]],
+  [/^\/scholarship\/([^/]+)\/imports\/[^/]+$/, [
+    { label: "Assessments", to: "/scholarship" },
+    { label: "Scholarship", to: "/scholarship" },
+    { label: "Exam" },
+    { label: "Import" },
+  ]],
+  [/^\/scholarship\/([^/]+)\/import$/, [
+    { label: "Assessments", to: "/scholarship" },
+    { label: "Scholarship", to: "/scholarship" },
+    { label: "Exam" },
+    { label: "Import" },
+  ]],
+  [/^\/scholarship\/[^/]+$/, [
+    { label: "Assessments", to: "/scholarship" },
+    { label: "Scholarship", to: "/scholarship" },
+    { label: "Exam" },
+  ]],
+  [/^\/scholarship$/, [
+    { label: "Assessments", to: "/scholarship" },
+    { label: "Scholarship" },
+  ]],
   [/^\/ecr\/import$/, [
     { label: "Assessments", to: "/ecr" },
     { label: "ECR", to: "/ecr" },
@@ -160,6 +181,11 @@ export function useRecordTitle() {
 export function pageOrientation(pathname: string, record = "") {
   const match = RULES.find(([pattern]) => pattern.test(pathname));
   const crumbs = match ? match[1].map((crumb) => ({ ...crumb })) : [{ label: "Vay Tutor" }];
+  const scholarshipExam = pathname.match(/^\/scholarship\/([^/]+)\/(?:import|imports\/)/);
+  if (scholarshipExam) {
+    const examCrumb = crumbs.find((crumb) => crumb.label === "Exam");
+    if (examCrumb) examCrumb.to = `/scholarship/${scholarshipExam[1]}`;
+  }
   if (record && crumbs.length > 1) crumbs[crumbs.length - 1] = { label: record };
   return { title: crumbs[crumbs.length - 1].label, crumbs };
 }

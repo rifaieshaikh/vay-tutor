@@ -197,36 +197,33 @@ def test_changing_an_item_kind_updates_a_single_exam_and_refuses_a_shared_one(cl
     branch_id = client.post("/api/v1/branches", json={"name": "North"}).json()["id"]
     client.post(f"/api/v1/branches/{branch_id}/courses", json={"course_id": course_id})
     batch_id = client.post(f"/api/v1/branches/{branch_id}/batches", json={"course_id": course_id, "name": "Morning"}).json()["id"]
-    shared = client.post("/api/v1/exams", json={
-        "title": "Two chapters",
-        "exam_date": "2026-10-01",
-        "maximum": 20,
-        "subject_id": subject_id,
-        "scope": {"kind": "chapter", "item_ids": [first.json()["id"], second.json()["id"]]},
-        "batch_ids": [batch_id],
-    })
-    assert shared.status_code == 200, shared.text
+    institute_id = database.institutes.find_one({})["_id"]
+
+    def old_exam(title, kind, item_ids):
+        exam_id = str(ObjectId())
+        database.exams.insert_one({
+            "_id": exam_id, "institute_id": institute_id, "course_id": course_id, "subject_id": subject_id,
+            "title": title, "scope": {"kind": kind, "item_ids": item_ids}, "exam_type": kind, "paper_id": "",
+            "batch_ids": [batch_id],
+        })
+        return exam_id
+
+    old_exam("Two chapters", "chapter", [first.json()["id"], second.json()["id"]])
     refused = client.patch(
         f"/api/v1/subjects/{subject_id}/items/{first.json()['id']}",
         json={"name": "Journal", "kind": "part"},
     )
     assert refused.status_code == 409
     assert refused.json()["error"]["code"] == "catalog.kind"
-    alone = client.post("/api/v1/exams", json={
-        "title": "One chapter",
-        "exam_date": "2026-10-02",
-        "maximum": 20,
-        "subject_id": subject_id,
-        "scope": {"kind": "chapter", "item_ids": [single.json()["id"]]},
-        "batch_ids": [batch_id],
-    })
-    assert alone.status_code == 200, alone.text
+    alone = old_exam("One chapter", "chapter", [single.json()["id"]])
+    mixed = old_exam("Mixed", "syllabus", [single.json()["id"], second.json()["id"]])
     moved = client.patch(
         f"/api/v1/subjects/{subject_id}/items/{single.json()['id']}",
         json={"name": "Cash", "kind": "part"},
     )
     assert moved.status_code == 200, moved.text
-    exam = database.exams.find_one({"_id": alone.json()["id"]})
+    exam = database.exams.find_one({"_id": alone})
     assert exam["scope"]["kind"] == "part"
     assert exam["exam_type"] == "part"
     assert exam["paper_id"] == ""
+    assert database.exams.find_one({"_id": mixed})["scope"]["kind"] == "syllabus"

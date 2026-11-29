@@ -9,6 +9,7 @@ const {
   mongoUrl,
   readinessError,
   startHost,
+  startWhatsappService,
   stopApi,
   stopHost,
   supervisorProfileDirectory,
@@ -45,6 +46,13 @@ function hostPaths() {
   const root = resourceRoot();
   const exe = process.platform === "win32" ? ".exe" : "";
   const mongoDir = path.join(root, "mongo");
+  const stagedWhatsapp = path.join(root, "whatsapp-service");
+  const sourceWhatsapp = path.join(__dirname, "..", "whatsapp-service");
+  const whatsappServiceDir = app.isPackaged
+    ? stagedWhatsapp
+    : fs.existsSync(path.join(stagedWhatsapp, "server.js"))
+      ? stagedWhatsapp
+      : sourceWhatsapp;
   return {
     dataDir: dataDirectory(),
     mongoBin: path.join(mongoDir, `mongod${exe}`),
@@ -52,6 +60,8 @@ function hostPaths() {
     pythonBin: path.join(root, "python", process.platform === "win32" ? "python.exe" : "python"),
     backendDir: path.join(root, "backend"),
     frontendDir: path.join(root, "frontend"),
+    whatsappServiceDir,
+    packaged: app.isPackaged,
   };
 }
 
@@ -550,14 +560,18 @@ function installMenu() {
 
 async function bringUpInstitute(paths) {
   try {
-    return await whenReady(paths.dataDir, 5, 200);
+    const ready = await whenReady(paths.dataDir, 5, 200);
+    await startWhatsappService(paths, { required: false });
+    return ready;
   } catch {
     // The institute is not up yet.
   }
   if (claimSupervisor(paths.dataDir)) {
     return startHost(paths);
   }
-  return whenReady(paths.dataDir);
+  const ready = await whenReady(paths.dataDir);
+  await startWhatsappService(paths, { required: false });
+  return ready;
 }
 
 function createStatusView() {

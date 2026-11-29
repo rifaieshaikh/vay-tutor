@@ -6,6 +6,8 @@ import math
 from datetime import datetime
 
 from app.academics.curriculum import active_exam_type, active_kind, public_exam_types, public_kinds
+from app.academics.syllabus import resolve_syllabus_scope
+from app.errors import AppError
 from app.importing.counts import _add, _same_mark, empty_counts
 from app.importing.parse import _band
 from app.security import name_key
@@ -127,7 +129,10 @@ async def annotate_bundle_plan(db, plan: dict, job: dict) -> None:
             continue
         for problem in batch_problems:
             plan["blockers"].append({"code": "import.batch", "sheet_id": sheet["id"], "message": problem})
-        exam_fields, problems = _exam_fields(sheet, choice, subjects, paper_ids, kinds, exam_types)
+        syllabus, syllabus_problem = await _resolve_sheet_syllabus(db, sheet, choice, course_id, subjects)
+        exam_fields, problems = _exam_fields(sheet, choice, subjects, paper_ids, kinds, exam_types, syllabus)
+        if syllabus_problem:
+            problems.append(syllabus_problem)
         sheet["exam"] = exam_fields
         for problem in problems:
             plan["blockers"].append({"code": "import.exam_fields", "sheet_id": sheet["id"], "message": problem})
@@ -203,11 +208,36 @@ def _drop_context_blockers(plan: dict) -> None:
             group["blockers"] = [item for item in group.get("blockers") or [] if item.get("code") not in _CONTEXT_CODES]
 
 
-def _exam_fields(sheet: dict, choice: dict, subjects: dict, paper_ids: set, kinds: list, exam_types: list) -> tuple[dict, list[str]]:
+async def _resolve_sheet_syllabus(
+    db, sheet: dict, choice: dict, course_id: str, subjects: dict
+) -> tuple[dict | None, str]:
+    """Resolve a sheet's saved syllabus picks. A refusal comes back as a blocker message for the sheet."""
+    picks = (choice.get("exam") or {}).get("syllabus_item_ids")
+    if picks is None:
+        return None, ""
+    subject_id = str((choice.get("exam") or {}).get("subject_id") or "")
+    if subject_id and subject_id not in subjects:
+        return None, ""
+    try:
+        resolved = await resolve_syllabus_scope(db, course_id, [str(item) for item in picks], subject_id or None)
+    except AppError as error:
+        return None, f"{error.message} ({sheet['name']})"
+    if resolved["subject_id"] not in subjects:
+        return None, ""
+    return resolved, ""
+
+
+def _exam_fields(
+    sheet: dict, choice: dict, subjects: dict, paper_ids: set, kinds: list, exam_types: list,
+    syllabus: dict | None = None,
+) -> tuple[dict, list[str]]:
     saved = choice.get("exam") or {}
     scope = saved.get("scope") or {}
     kind = str(scope.get("kind") or "subject")
     item_ids = [item for item in (scope.get("item_ids") or []) if item]
+    if syllabus is not None:
+        kind = syllabus["scope"]["kind"]
+        item_ids = list(syllabus["scope"]["item_ids"])
     raw_maximum = saved.get("maximum")
     if raw_maximum in (None, ""):
         detected = next((group.get("maximum") for group in sheet["groups"] if group.get("maximum")), None)
@@ -217,7 +247,7 @@ def _exam_fields(sheet: dict, choice: dict, subjects: dict, paper_ids: set, kind
         maximum = float(raw_maximum)
     title = " ".join(str(saved.get("title") or sheet.get("suggested_title") or sheet["name"]).split())
     exam_date = str(saved.get("exam_date") or sheet.get("exam_date") or "")
-    subject_id = str(saved.get("subject_id") or "")
+    subject_id = str(saved.get("subject_id") or "") or (syllabus or {}).get("subject_id") or ""
     problems = []
     if not title:
         problems.append(f"Enter a name for {sheet['name']}.")
@@ -234,7 +264,9 @@ def _exam_fields(sheet: dict, choice: dict, subjects: dict, paper_ids: set, kind
     if subject is None:
         problems.append(f"Choose a subject for {sheet['name']}.")
     paper_id = ""
-    if kind == "subject":
+    if syllabus is not None:
+        paper_id = syllabus["paper_id"]
+    elif kind == "subject":
         item_ids = []
     elif subject is not None:
         kind_row = active_kind(kinds, kind)
@@ -267,6 +299,7 @@ def _exam_fields(sheet: dict, choice: dict, subjects: dict, paper_ids: set, kind
         "paper_id": paper_id,
         "exam_kind": exam_kind,
         "use_exam_id": choice.get("use_exam_id") or "",
+        **({"syllabus_item_ids": list(syllabus["syllabus_item_ids"])} if syllabus is not None else {}),
     }, problems
 
 

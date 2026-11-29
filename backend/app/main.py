@@ -14,9 +14,11 @@ from fastapi.responses import FileResponse, JSONResponse
 from app.academics.catalog import router as catalog_router
 from app.academics.curriculum import router as curriculum_router
 from app.academics.questions import router as question_router
+from app.academics.syllabus import router as syllabus_router
 from app.administration.routes import router as administration_router
 from app.admissions.routes import router as admissions_router
 from app.assessments.exams import router as exam_router
+from app.assessments.online import router as online_router
 from app.assessments.review import router as review_router
 from app.assessments.routes import router as assessment_router
 from app.config import load_settings
@@ -25,6 +27,7 @@ from app.db import configure_mongo, connect, ensure_schema
 from app.errors import AppError, app_error_handler, error_body
 from app.jobs import process_due_jobs
 from app.reports.routes import router as reports_router
+from app.scholarships.routes import router as scholarship_router
 from app.staff.routes import router as staff_router
 from app.students.directory_routes import router as student_directory_router
 from app.students.routes import router as student_router
@@ -128,6 +131,7 @@ def create_app() -> FastAPI:
     app.include_router(dashboard_router)
     app.include_router(catalog_router)
     app.include_router(curriculum_router)
+    app.include_router(syllabus_router)
     app.include_router(question_router)
     app.include_router(admissions_router)
     app.include_router(student_directory_router)
@@ -135,6 +139,8 @@ def create_app() -> FastAPI:
     app.include_router(assessment_router)
     app.include_router(exam_router)
     app.include_router(review_router)
+    app.include_router(online_router)
+    app.include_router(scholarship_router)
     app.include_router(reports_router)
 
     @app.middleware("http")

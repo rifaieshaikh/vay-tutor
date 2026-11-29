@@ -7,7 +7,7 @@ import { Band, BandFields, BandMark, bandsPayload, bandsReady, draftsFrom } from
 import { useUnsaved } from "../guard";
 import { Icon, moveTab, StudentDialog } from "../ui";
 import { FilterActions, ListToolbar, Pager } from "../academics/lists";
-import { kindLabel, useCurriculumKinds, useExamTypes } from "../academics/kinds";
+import { useExamTypes } from "../academics/kinds";
 import { ExamMetadataCreateForm, ExamMetadataEditForm } from "./examMetadata";
 
 type Marksheet = {
@@ -33,6 +33,9 @@ type Marksheet = {
   edit_version: number;
   uploader_name?: string;
   reviewer_name?: string;
+  syllabus_item_ids?: string[];
+  syllabus_item_names?: string[];
+  coverage_label?: string;
 };
 type Person = { id: string; display_name: string; student_code: string };
 type Result = {
@@ -58,6 +61,7 @@ type Detail = Marksheet & {
   course_bands?: Band[] | null;
   scope?: { kind: string; item_ids: string[] };
   scope_item_names?: string[];
+  coverage_label?: string;
   correction_reason?: string;
 };
 
@@ -78,8 +82,8 @@ function resultStatusLabel(status: string) {
 }
 type Draft = { score: string; status: string };
 
-const FILTER_KEYS = ["q", "status", "exam_type", "branch_id", "course_id", "batch_id", "subject_id", "paper_id", "exam_date_from", "exam_date_to", "sort", "page"];
-const DIALOG_KEYS = ["branch_id", "course_id", "batch_id", "status", "subject_id", "paper_id", "exam_type", "exam_date_from", "exam_date_to"] as const;
+const FILTER_KEYS = ["q", "status", "exam_type", "branch_id", "course_id", "batch_id", "subject_id", "exam_date_from", "exam_date_to", "sort", "page"];
+const DIALOG_KEYS = ["branch_id", "course_id", "batch_id", "status", "subject_id", "exam_type", "exam_date_from", "exam_date_to"] as const;
 const SORT_OPTIONS = [
   ["title", "Assessment"],
   ["exam_date", "Exam date"],
@@ -102,7 +106,6 @@ const LABELS: Record<string, string> = {
   course_id: "Course",
   batch_id: "Batch",
   subject_id: "Subject",
-  paper_id: "Paper",
 };
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -311,11 +314,9 @@ export function MarksheetsPage({ canAdd = false }: { canAdd?: boolean }) {
       const subject = (options.subject || []).find((item) => item.id === next.get("subject_id"));
       if (options.subject && next.get("subject_id") && (!subject || !optionFits(subject, scope()))) {
         next.delete("subject_id");
-        next.delete("paper_id");
         changed = true;
       }
-      const paper = (options.paper || []).find((item) => item.id === next.get("paper_id"));
-      if (options.paper && next.get("paper_id") && (!paper || !optionFits(paper, scope()))) {
+      if (next.has("paper_id")) {
         next.delete("paper_id");
         changed = true;
       }
@@ -407,7 +408,10 @@ export function MarksheetsPage({ canAdd = false }: { canAdd?: boolean }) {
 
   function contextFor(sheet: Marksheet) {
     const batches = (sheet.batch_ids || []).map((id) => optionLabel("batch", id)).filter(Boolean);
-    return [optionLabel("subject", sheet.subject_id), optionLabel("paper", sheet.paper_id), batches.join(", ")].filter(Boolean).join(" · ");
+    const coverage = sheet.coverage_label
+      || (sheet.syllabus_item_names || []).filter(Boolean).join(", ")
+      || optionLabel("paper", sheet.paper_id);
+    return [optionLabel("subject", sheet.subject_id), coverage, batches.join(", ")].filter(Boolean).join(" · ");
   }
 
   const chipKeys = ["q", ...DIALOG_KEYS].filter((key) => filters[key]);
@@ -491,12 +495,6 @@ export function MarksheetsPage({ canAdd = false }: { canAdd?: boolean }) {
                 {(options.subject || []).filter((option) => optionFits(option, filterDraft)).map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
               </select>
             </label>
-            <label>Paper
-              <select aria-label="Paper" value={filterDraft.paper_id || ""} onChange={(event) => editDraft("paper_id", event.target.value)}>
-                <option value="">Any paper</option>
-                {(options.paper || []).filter((option) => optionFits(option, filterDraft)).map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
-              </select>
-            </label>
             <label>Exam type
               <select aria-label="Exam type" value={filterDraft.exam_type || ""} onChange={(event) => editDraft("exam_type", event.target.value)}>
                 <option value="">Any exam type</option>
@@ -548,7 +546,7 @@ export function MarksheetsPage({ canAdd = false }: { canAdd?: boolean }) {
                   <button type="button" className="sort" onClick={() => choose("sort", "")}>Assessment</button>
                 </th>
                 <th>Branch and course</th>
-                <th>Subject, paper, batch</th>
+                <th>Subject, syllabus, batch</th>
                 <th>Type</th>
                 <th aria-sort={filters.sort === "exam_date" ? "ascending" : "none"}>
                   <button type="button" className="sort" onClick={() => choose("sort", "exam_date")}>Date</button>
@@ -626,7 +624,6 @@ export function MarksheetPage({
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
   const [resultQuery, setResultQuery] = useState("");
   const examTypes = useExamTypes();
-  const kinds = useCurriculumKinds();
   const versionRef = useRef(0);
   const savingRef = useRef(false);
   const returned = cardReturn(params.get("returnTo"));
@@ -955,11 +952,16 @@ export function MarksheetPage({
         : detail.status === "published"
           ? "These scores are on progress cards. Edit to propose an update for approval, or withdraw."
           : "Correct the scores before publishing again.";
-  const scopeKind = detail.scope?.kind || detail.exam_type || "subject";
-  const subPartType = scopeKind === "subject" ? "Whole subject" : kindLabel(kinds, scopeKind);
-  const subPartLabel = scopeKind === "subject" ? "" : kindLabel(kinds, scopeKind);
-  const subPartValues = (detail.scope_item_names || []).filter(Boolean).join(", ")
-    || (detail.paper_id ? optionLabel("paper", detail.paper_id) : "");
+  const syllabusIds = detail.syllabus_item_ids || [];
+  const syllabusNames = (detail.syllabus_item_names || []).filter(Boolean);
+  const legacyCoverage = (detail.scope_item_names || []).filter(Boolean).join(", ")
+    || (detail.paper_id ? optionLabel("paper", detail.paper_id) : "")
+    || (detail.scope?.kind === "subject" ? "Whole subject" : "");
+  const syllabusCoverage = detail.coverage_label
+    || (syllabusNames.length ? `Syllabus: ${syllabusNames.join(", ")}` : "")
+    || (syllabusIds.length ? `Syllabus: ${syllabusIds.length} ${syllabusIds.length === 1 ? "item" : "items"}` : "")
+    || legacyCoverage
+    || "—";
   const examTypeLabel = examTypes.find((item) => item.key === detail.exam_kind)?.label || detail.exam_kind || "—";
   const canEditMaximum = !detail.results.some((result) => result.status === "scored");
   const facts = [
@@ -967,9 +969,8 @@ export function MarksheetPage({
     ["Course", optionLabel("course", detail.course_id) || "—"],
     ["Batch", (detail.batch_ids || []).map((id) => optionLabel("batch", id)).filter(Boolean).join(", ") || "—"],
     ["Subject", optionLabel("subject", detail.subject_id) || "—"],
-    ["Sub part type", subPartType],
     ["Exam Type", examTypeLabel],
-    ...(scopeKind !== "subject" ? [[subPartLabel || "Sub Part", subPartValues || "—"] as [string, string]] : []),
+    ["Syllabus coverage", syllabusCoverage],
     ["Exam Name", detail.title || "—"],
     ["Exam Date", formatDate(detail.exam_date)],
     ["Total Mark", detail.maximum ?? "—"],
@@ -1143,19 +1144,20 @@ export function MarksheetPage({
           <ExamMetadataEditForm
             examId={detail.exam_id || undefined}
             marksheetId={detail.id}
+            courseId={detail.course_id || undefined}
+            subjectId={detail.subject_id || undefined}
             initial={{
               title: detail.title || "",
               examDate: detail.exam_date || "",
               maximum: detail.maximum == null ? "" : String(detail.maximum),
               examKind: detail.exam_kind || "",
+              syllabusItemIds: syllabusIds,
             }}
             locked={{
               branch: optionLabel("branch", detail.branch_id) || undefined,
               course: optionLabel("course", detail.course_id) || undefined,
               batch: (detail.batch_ids || []).map((id) => optionLabel("batch", id)).filter(Boolean).join(", ") || undefined,
               subject: optionLabel("subject", detail.subject_id) || undefined,
-              scopeKind: subPartType,
-              scopeItems: scopeKind !== "subject" ? `${subPartLabel}: ${subPartValues || "—"}` : undefined,
             }}
             canEditMaximum={canEditMaximum}
             onClose={() => setPanel(null)}

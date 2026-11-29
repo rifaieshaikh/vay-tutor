@@ -270,12 +270,16 @@ def test_bundle_import_matches_existing_exams(client):
     database = sync_db(client)
     institute_id = database.institutes.find_one({})["_id"]
     risha = _enroll(database, institute_id, morning, branch_id, course_id, "Risha Fathima")
+    root_item = next(
+        item["id"] for item in client.get(f"/api/v1/courses/{course_id}/syllabus").json()["items"] if item["title"] == "Accounting"
+    )
+    assert client.post(f"/api/v1/courses/{course_id}/syllabus/publish").status_code == 200
     created = client.post("/api/v1/exams", json={
         "title": "Unit test",
         "exam_date": "2026-08-01",
         "maximum": 20,
         "subject_id": subject_id,
-        "scope": {"kind": "subject", "item_ids": []},
+        "syllabus_item_ids": [root_item],
         "batch_ids": [morning],
     })
     assert created.status_code == 200, created.text
