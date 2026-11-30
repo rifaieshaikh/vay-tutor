@@ -1,6 +1,11 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, ApiError } from "../api";
+import {
+  WhatsappConnectDialog,
+  WhatsappStatusBadge,
+  useWhatsappSession,
+} from "../integrations/whatsapp";
 import { notify } from "../notify";
 import { useRecordLabel } from "../orientation";
 import { StudentDialog } from "../ui";
@@ -10,6 +15,11 @@ type Exam = {
   title: string;
   exam_date: string;
   notes: string;
+  subject_max: number;
+  gk_max: number;
+  subject_moderation: number;
+  gk_moderation: number;
+  qualification_percent: number;
   entry_count: number;
   created_at?: string | null;
 };
@@ -24,7 +34,12 @@ type Entry = {
   class_label: string;
   subject_marks: number;
   gk_marks: number;
+  moderated_subject?: number | null;
+  moderated_gk?: number | null;
   total_marks: number;
+  percentage?: number | null;
+  qualified?: boolean | null;
+  marks_mode?: string;
   rank?: number | null;
   phone: string;
   status?: string;
@@ -65,6 +80,26 @@ function waMeLink(phone: string, caption: string) {
   const digits = phone.replace(/\D/g, "");
   const international = digits.length === 10 ? `91${digits}` : digits;
   return `https://wa.me/${international}?text=${encodeURIComponent(caption)}`;
+}
+
+function scholarshipCaption(name: string, qualified: boolean, examTitle = "EXAM 2026-27") {
+  const who = (name || "Student").trim() || "Student";
+  if (qualified) {
+    return (
+      `Congratulations ${who}! You are eligible for the Talent Search Scholarship (${examTitle}). ` +
+      "For more details, contact IAM TIRUR office: 9747 48 6666."
+    );
+  }
+  return (
+    `Keep going, ${who}! You haven't qualified for the Talent Search Scholarship (${examTitle}) this time. ` +
+    "Keep learning, improve your preparation, and try again. For more details, contact IAM TIRUR office: 9747 48 6666."
+  );
+}
+
+function resultLabel(qualified: boolean | null | undefined) {
+  if (qualified === true) return "Qualified";
+  if (qualified === false) return "Not qualified";
+  return "—";
 }
 
 export function ScholarshipsPage({ canAdd }: { canAdd: boolean }) {
@@ -212,16 +247,20 @@ export function ScholarshipExamPage({
   });
   const [editBusy, setEditBusy] = useState(false);
   const [publishBusy, setPublishBusy] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsBusy, setSettingsBusy] = useState(false);
+  const [settingsForm, setSettingsForm] = useState({
+    subject_max: "80",
+    gk_max: "20",
+    subject_moderation: "0",
+    gk_moderation: "0",
+    qualification_percent: "60",
+  });
   const [phones, setPhones] = useState<Record<string, string>>({});
   const [sendingId, setSendingId] = useState("");
-  const [qrOpen, setQrOpen] = useState(false);
-  const [qrData, setQrData] = useState<string | null>(null);
-  const [qrMessage, setQrMessage] = useState("");
-  const [waConnected, setWaConnected] = useState(false);
-  const [waBusy, setWaBusy] = useState(false);
   const pendingSend = useRef<{ entryId: string; phone: string } | null>(null);
   const previewUrl = useRef<string | null>(null);
-  const sawQr = useRef(false);
+  const whatsapp = useWhatsappSession({ enabled: canSend });
 
   useRecordLabel(exam?.title || "");
 
@@ -243,144 +282,21 @@ export function ScholarshipExamPage({
     });
   }
 
-  async function refreshWhatsappStatus() {
-    try {
-      const status = await api<{ connected: boolean }>("/api/v1/whatsapp/status");
-      setWaConnected(Boolean(status.connected));
-      return Boolean(status.connected);
-    } catch {
-      setWaConnected(false);
-      return false;
-    }
-  }
-
   useEffect(() => {
     load().catch((reason: Error) => setError(reason.message));
-    refreshWhatsappStatus().catch(() => undefined);
-    const timer = window.setInterval(() => {
-      refreshWhatsappStatus().catch(() => undefined);
-    }, 15000);
     return () => {
-      window.clearInterval(timer);
       if (previewUrl.current) URL.revokeObjectURL(previewUrl.current);
     };
   }, [examId]);
 
-  useEffect(() => {
-    if (!qrOpen) return;
-    let cancelled = false;
-    let ticks = 0;
-    let finishingTicks = 0;
-    sawQr.current = false;
-    async function finishConnected(source: { connected?: boolean; lastEvent?: string } = {}) {
-      const event = source.lastEvent || "";
-      const done = Boolean(source.connected) || event === "ready" || event.startsWith("ready:");
-      if (!done) return false;
-      setWaConnected(true);
-      setQrOpen(false);
-      setQrData(null);
-      setQrMessage("");
-      notify("WhatsApp connected. You can send marksheets without scanning again today.");
-      const pending = pendingSend.current;
-      pendingSend.current = null;
-      if (pending) {
-        try {
-          await performSend(pending.entryId, pending.phone);
-        } catch (reason) {
-          notify(reason instanceof Error ? reason.message : "WhatsApp connected, but the send failed.");
-        }
-      }
-      return true;
-    }
-    async function poll() {
-      try {
-        const status = await api<{
-          connected: boolean;
-          hasQr?: boolean;
-          initializing?: boolean;
-          lastEvent?: string;
-          error?: string;
-        }>("/api/v1/whatsapp/status");
-        if (cancelled) return;
-        if (await finishConnected(status)) return;
-        setWaConnected(Boolean(status.connected));
-        const qr = await api<{
-          connected: boolean;
-          qr: string | null;
-          initializing?: boolean;
-          lastEvent?: string;
-          error?: string;
-        }>("/api/v1/whatsapp/qr");
-        if (cancelled) return;
-        if (await finishConnected(qr)) return;
-        if (qr.qr) sawQr.current = true;
-        setQrData(qr.qr);
-        ticks += 1;
-        const event = qr.lastEvent || status.lastEvent || "";
-        const finishing =
-          event.startsWith("loading") ||
-          event === "authenticated" ||
-          event.startsWith("state:") ||
-          (sawQr.current && !qr.qr);
-        if (finishing) finishingTicks += 1;
-        if (finishing && finishingTicks >= 20) {
-          // Phone already linked; avoid an endless spinner if the ready flag is delayed.
-          setQrMessage(
-            "Phone is linked. Close this window and try Send — or use Refresh QR if sending still fails.",
-          );
-          setQrData(null);
-        } else if (finishing) {
-          setQrMessage("Phone linked — finishing connection. Keep this window open.");
-          setQrData(null);
-        } else if (qr.qr) {
-          setQrMessage(
-            qr.error ||
-              "On your phone: WhatsApp → Linked devices → Link a device, then scan this code. One link covers all sends today.",
-          );
-        } else if (qr.error || status.error) {
-          setQrMessage(qr.error || status.error || "WhatsApp could not start.");
-        } else if (qr.initializing || status.initializing || ticks < 8) {
-          setQrMessage("Starting WhatsApp… the QR code usually appears within a minute.");
-        } else {
-          setQrMessage("Still waiting for a QR code. Use Refresh QR if this stays blank.");
-        }
-      } catch (reason) {
-        if (!cancelled) setQrMessage(reason instanceof Error ? reason.message : "WhatsApp is unavailable.");
-      }
-    }
-    poll();
-    const timer = window.setInterval(poll, 1500);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [qrOpen]);
-
-  async function refreshWhatsappQr() {
-    setQrData(null);
-    sawQr.current = false;
-    setQrMessage("Refreshing WhatsApp session…");
-    try {
-      await api("/api/v1/whatsapp/logout", { method: "POST" });
-      setWaConnected(false);
-      setQrMessage("Starting WhatsApp… the QR code usually appears within a minute.");
-    } catch (reason) {
-      setQrMessage(reason instanceof Error ? reason.message : "Could not refresh WhatsApp.");
-    }
-  }
-
-  async function openWhatsappConnect() {
-    setWaBusy(true);
-    try {
-      const connected = await refreshWhatsappStatus();
-      if (connected) {
-        notify("WhatsApp is already connected for today.");
-        return;
-      }
-      pendingSend.current = null;
-      setQrOpen(true);
-    } finally {
-      setWaBusy(false);
+  function onWhatsappConnected() {
+    whatsapp.handleConnected();
+    const pending = pendingSend.current;
+    pendingSend.current = null;
+    if (pending) {
+      performSend(pending.entryId, pending.phone).catch((reason) => {
+        notify(reason instanceof Error ? reason.message : "WhatsApp connected, but the send failed.");
+      });
     }
   }
 
@@ -396,6 +312,43 @@ export function ScholarshipExamPage({
       subject_marks: String(entry.subject_marks ?? ""),
       gk_marks: String(entry.gk_marks ?? ""),
     });
+  }
+
+  function openSettings() {
+    if (!exam) return;
+    setSettingsForm({
+      subject_max: String(exam.subject_max ?? 80),
+      gk_max: String(exam.gk_max ?? 20),
+      subject_moderation: String(exam.subject_moderation ?? 0),
+      gk_moderation: String(exam.gk_moderation ?? 0),
+      qualification_percent: String(exam.qualification_percent ?? 60),
+    });
+    setSettingsOpen(true);
+  }
+
+  async function onSaveSettings(event: FormEvent) {
+    event.preventDefault();
+    setSettingsBusy(true);
+    try {
+      const updated = await api<Exam>(`/api/v1/scholarship-exams/${examId}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          subject_max: Number(settingsForm.subject_max),
+          gk_max: Number(settingsForm.gk_max),
+          subject_moderation: Number(settingsForm.subject_moderation),
+          gk_moderation: Number(settingsForm.gk_moderation),
+          qualification_percent: Number(settingsForm.qualification_percent),
+        }),
+      });
+      setExam(updated);
+      setSettingsOpen(false);
+      notify("Exam settings saved. Results recomputed.");
+      await load();
+    } catch (reason) {
+      notify(reason instanceof Error ? reason.message : "Could not save settings.");
+    } finally {
+      setSettingsBusy(false);
+    }
   }
 
   async function onSaveEntry(event: FormEvent) {
@@ -416,10 +369,9 @@ export function ScholarshipExamPage({
           gk_marks: Number(editForm.gk_marks),
         }),
       });
-      setEntries((current) => (current || []).map((item) => (item.id === updated.id ? updated : item)));
-      setPhones((current) => ({ ...current, [updated.id]: updated.phone || "" }));
       setEditing(null);
       notify("Student updated.");
+      await load();
     } catch (reason) {
       notify(reason instanceof Error ? reason.message : "Could not save.");
     } finally {
@@ -477,10 +429,6 @@ export function ScholarshipExamPage({
     }
   }
 
-  async function ensureWhatsappConnected() {
-    return refreshWhatsappStatus();
-  }
-
   async function performSend(entryId: string, phone: string) {
     setSendingId(entryId);
     try {
@@ -494,7 +442,7 @@ export function ScholarshipExamPage({
     } catch (reason) {
       if (reason instanceof ApiError && reason.code === "whatsapp.not_connected") {
         pendingSend.current = { entryId, phone };
-        setQrOpen(true);
+        whatsapp.openConnectDialog();
         return;
       }
       notify(reason instanceof Error ? reason.message : "Send failed.");
@@ -515,18 +463,16 @@ export function ScholarshipExamPage({
       return;
     }
     try {
-      const connected = await ensureWhatsappConnected();
+      const connected = await whatsapp.refresh();
       if (!connected) {
         pendingSend.current = { entryId: entry.id, phone };
-        setQrOpen(true);
+        whatsapp.openConnectDialog();
         return;
       }
       await performSend(entry.id, phone);
     } catch (reason) {
       if (reason instanceof ApiError && reason.code === "whatsapp.unavailable") {
-        const caption =
-          `Congratulations ${entry.name}! You are eligible for the Talent Search Scholarship (EXAM 2026-27). ` +
-          "For more details, contact IAM TIRUR office: 9747 48 6666.";
+        const caption = scholarshipCaption(entry.name, entry.qualified !== false, exam?.title || "EXAM 2026-27");
         notify("WhatsApp service is offline. Download the marksheet and open the chat link.");
         window.open(waMeLink(phone, caption), "_blank", "noopener,noreferrer");
         return;
@@ -560,23 +506,34 @@ export function ScholarshipExamPage({
           <h1>{exam.title}</h1>
           <p className="page-lead">
             {exam.exam_date ? `Exam date ${exam.exam_date}. ` : ""}
-            {exam.notes || "Import results, preview marksheets, and send one student at a time on WhatsApp."}
+            Qualify at {exam.qualification_percent}%
+            {(exam.subject_moderation || exam.gk_moderation)
+              ? ` · moderation +${exam.subject_moderation}/${exam.gk_moderation}`
+              : ""}
+            . {exam.notes || "Import results, preview marksheets, and send one student at a time on WhatsApp."}
           </p>
         </div>
         <div className="actions">
+          {canUpload ? (
+            <button type="button" className="button ghost" onClick={openSettings}>
+              Settings
+            </button>
+          ) : null}
           <a className="button ghost" href="/api/v1/scholarship-exams/import-template">
             Sample sheet
           </a>
           {canSend ? (
-            waConnected ? (
-              <button type="button" className="button ghost" disabled title="Linked for today — sends will use this connection">
-                WhatsApp connected
-              </button>
-            ) : (
-              <button type="button" className="button secondary" disabled={waBusy} onClick={openWhatsappConnect}>
-                {waBusy ? "Checking…" : "Connect WhatsApp"}
-              </button>
-            )
+            <WhatsappStatusBadge
+              compact
+              connected={whatsapp.connected}
+              unavailable={whatsapp.unavailable}
+              busy={whatsapp.busy}
+              error={whatsapp.error}
+              onConnect={() => {
+                pendingSend.current = null;
+                whatsapp.connect();
+              }}
+            />
           ) : null}
           {canUpload && (entries || []).some((item) => (item.status || "draft") === "draft") ? (
             <button type="button" className="button secondary" disabled={publishBusy} onClick={onPublishDrafts}>
@@ -648,6 +605,8 @@ export function ScholarshipExamPage({
                 <th>Subject</th>
                 <th>GK</th>
                 <th>Total</th>
+                <th>%</th>
+                <th>Result</th>
                 <th>Phone</th>
                 <th>Status</th>
                 <th>Actions</th>
@@ -662,9 +621,11 @@ export function ScholarshipExamPage({
                   <td>{entry.school_name}</td>
                   <td>{streamLabel(entry.stream)}</td>
                   <td>{entry.class_label || "—"}</td>
-                  <td>{entry.subject_marks}</td>
-                  <td>{entry.gk_marks}</td>
+                  <td>{entry.moderated_subject ?? entry.subject_marks}</td>
+                  <td>{entry.moderated_gk ?? entry.gk_marks}</td>
                   <td>{entry.total_marks}</td>
+                  <td>{entry.percentage != null ? `${entry.percentage}%` : "—"}</td>
+                  <td>{resultLabel(entry.qualified)}</td>
                   <td>
                     <input
                       aria-label={`Phone for ${entry.name}`}
@@ -771,7 +732,7 @@ export function ScholarshipExamPage({
               />
             </label>
             <label>
-              Subject marks
+              {exam.subject_moderation ? "Subject marks (raw)" : "Subject marks"}
               <input
                 value={editForm.subject_marks}
                 onChange={(event) => setEditForm((current) => ({ ...current, subject_marks: event.target.value }))}
@@ -779,7 +740,7 @@ export function ScholarshipExamPage({
               />
             </label>
             <label>
-              GK marks
+              {exam.gk_moderation ? "GK marks (raw)" : "GK marks"}
               <input
                 value={editForm.gk_marks}
                 onChange={(event) => setEditForm((current) => ({ ...current, gk_marks: event.target.value }))}
@@ -798,10 +759,93 @@ export function ScholarshipExamPage({
         </StudentDialog>
       ) : null}
 
+      {settingsOpen ? (
+        <StudentDialog title="Exam settings" dirty onClose={() => setSettingsOpen(false)}>
+          <form className="form-grid" onSubmit={onSaveSettings}>
+            <p className="meta full">
+              Table and marksheets show moderated marks. Qualification uses moderated total ÷ (subject max + GK max).
+            </p>
+            <label>
+              Subject max
+              <input
+                type="number"
+                min={1}
+                value={settingsForm.subject_max}
+                onChange={(event) => setSettingsForm((current) => ({ ...current, subject_max: event.target.value }))}
+                required
+              />
+            </label>
+            <label>
+              GK max
+              <input
+                type="number"
+                min={1}
+                value={settingsForm.gk_max}
+                onChange={(event) => setSettingsForm((current) => ({ ...current, gk_max: event.target.value }))}
+                required
+              />
+            </label>
+            <label>
+              Subject moderation
+              <input
+                type="number"
+                min={0}
+                value={settingsForm.subject_moderation}
+                onChange={(event) =>
+                  setSettingsForm((current) => ({ ...current, subject_moderation: event.target.value }))
+                }
+                required
+              />
+            </label>
+            <label>
+              GK moderation
+              <input
+                type="number"
+                min={0}
+                value={settingsForm.gk_moderation}
+                onChange={(event) => setSettingsForm((current) => ({ ...current, gk_moderation: event.target.value }))}
+                required
+              />
+            </label>
+            <label>
+              Qualification %
+              <input
+                type="number"
+                min={0}
+                max={100}
+                value={settingsForm.qualification_percent}
+                onChange={(event) =>
+                  setSettingsForm((current) => ({ ...current, qualification_percent: event.target.value }))
+                }
+                required
+              />
+            </label>
+            <div className="actions">
+              <button type="button" className="button ghost" onClick={() => setSettingsOpen(false)}>
+                Cancel
+              </button>
+              <button type="submit" className="button" disabled={settingsBusy}>
+                {settingsBusy ? "Saving…" : "Save settings"}
+              </button>
+            </div>
+          </form>
+        </StudentDialog>
+      ) : null}
+
       {preview ? (
         <StudentDialog title={`Marksheet · ${preview.entry.name}`} onClose={() => setPreview(null)}>
           <div className="stack">
             <img src={preview.url} alt={`Marksheet for ${preview.entry.name}`} style={{ width: "100%", maxWidth: "28rem" }} />
+            <div>
+              <p className="meta">WhatsApp message</p>
+              <p style={{ whiteSpace: "pre-wrap" }}>
+                {scholarshipCaption(
+                  preview.entry.name,
+                  preview.entry.qualified !== false,
+                  exam?.title || "EXAM 2026-27",
+                )}
+              </p>
+            </div>
             <div className="actions">
               <a className="button ghost" href={preview.url} download={`scholarship-${preview.entry.roll_number || preview.entry.id}.jpg`}>
                 Download
@@ -814,32 +858,16 @@ export function ScholarshipExamPage({
         </StudentDialog>
       ) : null}
 
-      {qrOpen ? (
-        <StudentDialog title="Connect WhatsApp" onClose={() => { setQrOpen(false); pendingSend.current = null; }}>
-          <div className="stack">
-            <p>{qrMessage || "Scan this QR code with WhatsApp on your phone."}</p>
-            {qrData ? (
-              <img src={qrData} alt="WhatsApp QR code" style={{ width: "16rem", height: "16rem" }} />
-            ) : (
-              <p className="page-lead">
-                {sawQr.current ? "Finishing connection…" : "Waiting for QR…"}
-              </p>
-            )}
-            <p className="page-lead">
-              Connect once for the day. After this window closes, every Send uses the same link until you restart or
-              disconnect.
-            </p>
-            <div className="actions">
-              <button type="button" className="button ghost" onClick={() => { setQrOpen(false); pendingSend.current = null; }}>
-                Cancel
-              </button>
-              <button type="button" className="button secondary" onClick={refreshWhatsappQr}>
-                Refresh QR
-              </button>
-            </div>
-          </div>
-        </StudentDialog>
-      ) : null}
+      <WhatsappConnectDialog
+        open={whatsapp.dialogOpen}
+        canRefresh
+        paths={whatsapp.paths}
+        onClose={() => {
+          pendingSend.current = null;
+          whatsapp.closeDialog();
+        }}
+        onConnected={onWhatsappConnected}
+      />
     </section>
   );
 }

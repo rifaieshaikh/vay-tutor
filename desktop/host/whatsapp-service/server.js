@@ -267,6 +267,12 @@ function attachClientHandlers(nextClient) {
 
   nextClient.on("loading_screen", (percent, message) => {
     lastEvent = `loading:${percent}`;
+    // WhatsApp Web reloads leave Puppeteer holding a detached frame; pause sends until ready again.
+    if (connected || clientReady) {
+      clientReady = false;
+      lastError = "WhatsApp is refreshing. Wait a moment, then try Send again.";
+      scheduleReadyFallback(nextClient);
+    }
     logClient(`loading_screen ${percent} ${message || ""}`.trim());
   });
 
@@ -421,14 +427,29 @@ async function startClient({ wipeSession = false } = {}) {
 
 async function destroyClient() {
   clearReadyFallback();
-  if (!client) return;
+  if (!client) {
+    clearChromeLocks();
+    return;
+  }
   const previous = client;
   client = null;
   try {
+    const browser = previous.pupBrowser;
     await previous.destroy();
+    if (browser && typeof browser.process === "function") {
+      const child = browser.process();
+      if (child && !child.killed) {
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // Already gone.
+        }
+      }
+    }
   } catch {
     // Browser may already be gone.
   }
+  clearChromeLocks();
 }
 
 async function resetSession() {
@@ -496,19 +517,82 @@ function requireAuth(req, res, next) {
   next();
 }
 
-function allowedImagePath(imagePath) {
-  if (!imagePath || typeof imagePath !== "string") return null;
+function allowedMediaPath(filePath, { imagesOnly = false, documentsOk = false } = {}) {
+  if (!filePath || typeof filePath !== "string") return null;
   let resolved;
   try {
-    resolved = path.resolve(imagePath);
+    resolved = path.resolve(filePath);
   } catch {
     return null;
   }
   const root = FILES_DIR.endsWith(path.sep) ? FILES_DIR : `${FILES_DIR}${path.sep}`;
   if (resolved !== FILES_DIR && !resolved.startsWith(root)) return null;
-  if (!/\.(jpe?g|png|webp)$/i.test(resolved)) return null;
+  if (imagesOnly && !/\.(jpe?g|png|webp)$/i.test(resolved)) return null;
+  if (documentsOk && !/\.(jpe?g|png|webp|pdf|doc|docx|xls|xlsx|txt)$/i.test(resolved)) return null;
+  if (!imagesOnly && !documentsOk && !/\.(jpe?g|png|webp)$/i.test(resolved)) return null;
   if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) return null;
   return resolved;
+}
+
+function allowedImagePath(imagePath) {
+  return allowedMediaPath(imagePath, { imagesOnly: true });
+}
+
+function isDetachedPageError(detail) {
+  return /detached Frame|Execution context was destroyed|Target closed|Session closed|Protocol error|most likely because of a navigation/i.test(
+    String(detail || ""),
+  );
+}
+
+async function waitUntilClientReady(timeoutMs = 60000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (connected && clientReady && client?.info) return true;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  return Boolean(connected && clientReady && client?.info);
+}
+
+async function softRestartAfterDetach(reason) {
+  logClient(`soft restart: ${reason}`);
+  connected = false;
+  clientReady = false;
+  initializing = true;
+  lastEvent = "recovering";
+  lastError = "WhatsApp refreshed. Reconnecting…";
+  if (recoverTimer) {
+    clearTimeout(recoverTimer);
+    recoverTimer = null;
+  }
+  await destroyClient();
+  await startClient({ wipeSession: false });
+  const ready = await waitUntilClientReady(90000);
+  if (!ready) {
+    throw new Error("WhatsApp is still reconnecting. Wait a few seconds and try Send again.");
+  }
+  lastError = "";
+}
+
+async function sendWithRetry(chatId, content, options = {}) {
+  const opts = { sendSeen: false, ...options };
+  const attempt = async () => {
+    if (!client) throw new Error("WhatsApp is not connected. Scan the QR code first.");
+    return client.sendMessage(chatId, content, opts);
+  };
+  try {
+    return await attempt();
+  } catch (error) {
+    const detail = error.message || String(error);
+    if (client && /sendSeen|markedUnread|Evaluation failed/i.test(detail) && !isDetachedPageError(detail)) {
+      await patchSendSeen(client).catch(() => {});
+      return attempt();
+    }
+    if (isDetachedPageError(detail)) {
+      await softRestartAfterDetach(detail);
+      return attempt();
+    }
+    throw error;
+  }
 }
 
 function publicStatus() {
@@ -552,16 +636,17 @@ app.post("/logout", requireAuth, async (_req, res) => {
 
 app.post("/send", requireAuth, async (req, res) => {
   const phone = req.body?.phone;
+  const style = String(req.body?.style || "image").trim() || "image";
   const caption = String(req.body?.caption || "");
-  const safePath = allowedImagePath(req.body?.imagePath);
-  let media = null;
+  const text = String(req.body?.text || caption || "");
+  const filename = String(req.body?.filename || "").trim();
   try {
     if (!connected || !clientReady || !client) {
       res.status(409).json({ error: "WhatsApp is not connected. Scan the QR code first." });
       return;
     }
-    if (!phone || !safePath) {
-      res.status(400).json({ error: "phone and a marksheet image under the host files directory are required." });
+    if (!phone) {
+      res.status(400).json({ error: "phone is required." });
       return;
     }
     if (!client.info) {
@@ -569,31 +654,54 @@ app.post("/send", requireAuth, async (req, res) => {
       return;
     }
     const chatId = chatIdFor(phone);
-    media = MessageMedia.fromFilePath(safePath);
-    // sendSeen:false avoids WhatsApp Web store crashes on current WA builds.
-    const message = await client.sendMessage(chatId, media, {
-      caption,
-      sendSeen: false,
-    });
-    res.json({ service: SERVICE_NAME, ok: true, id: message?.id?._serialized || null });
+    let message = null;
+
+    if (style === "text") {
+      if (!text.trim()) {
+        res.status(400).json({ error: "text is required for text style." });
+        return;
+      }
+      message = await sendWithRetry(chatId, text);
+    } else if (style === "image" || style === "image_then_text" || style === "text_then_image") {
+      const safePath = allowedImagePath(req.body?.imagePath);
+      if (!safePath) {
+        res.status(400).json({ error: "imagePath under the host files directory is required." });
+        return;
+      }
+      const media = MessageMedia.fromFilePath(safePath);
+      if (style === "text_then_image") {
+        if (text.trim()) await sendWithRetry(chatId, text);
+        message = await sendWithRetry(chatId, media);
+      } else if (style === "image_then_text") {
+        message = await sendWithRetry(chatId, media);
+        if (text.trim()) await sendWithRetry(chatId, text);
+      } else {
+        message = await sendWithRetry(chatId, media, { caption });
+      }
+    } else if (style === "document") {
+      const safePath = allowedMediaPath(req.body?.documentPath || req.body?.imagePath, { documentsOk: true });
+      if (!safePath) {
+        res.status(400).json({ error: "documentPath under the host files directory is required." });
+        return;
+      }
+      const media = MessageMedia.fromFilePath(safePath);
+      if (filename) media.filename = filename;
+      message = await sendWithRetry(chatId, media, { caption, sendMediaAsDocument: true });
+    } else {
+      res.status(400).json({
+        error: "style must be one of: text, image, document, image_then_text, text_then_image.",
+      });
+      return;
+    }
+
+    res.json({ service: SERVICE_NAME, ok: true, id: message?.id?._serialized || null, style });
   } catch (error) {
     const detail = error.message || String(error);
     logClient(`send failed: ${detail}`);
-    if (client && media && /sendSeen|markedUnread|Evaluation failed/i.test(detail)) {
-      await patchSendSeen(client).catch(() => {});
-      try {
-        const retry = await client.sendMessage(chatIdFor(phone), media, {
-          caption,
-          sendSeen: false,
-        });
-        res.json({ service: SERVICE_NAME, ok: true, id: retry?.id?._serialized || null });
-        return;
-      } catch (retryError) {
-        res.status(502).json({ error: retryError.message || String(retryError) });
-        return;
-      }
-    }
-    res.status(502).json({ error: detail });
+    const friendly = isDetachedPageError(detail)
+      ? "WhatsApp Web refreshed mid-send. It is reconnecting — wait a few seconds and try Send again."
+      : detail;
+    res.status(502).json({ error: friendly });
   }
 });
 
@@ -621,6 +729,10 @@ function shutdown(signal) {
 
 process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("SIGTERM", () => shutdown("SIGTERM"));
+// Ignore hangup so a closing parent shell cannot tear down an authenticated session.
+process.on("SIGHUP", () => {
+  logClient("ignored SIGHUP");
+});
 process.on("exit", (code) => {
   try {
     fs.appendFileSync(LOG_PATH, `${new Date().toISOString()} process exit code=${code}\n`);

@@ -2,6 +2,12 @@ import { FormEvent, useState, useEffect } from "react";
 import { Link } from "react-router-dom";
 import { api, Session } from "../api";
 import { CurriculumKind, ExamType } from "../academics/kinds";
+import {
+  WhatsappConnectDialog,
+  WhatsappProfileEditor,
+  WhatsappStatusBadge,
+  useWhatsappSession,
+} from "../integrations/whatsapp";
 import { notify } from "../notify";
 import { Band, BandFields, bandsPayload, bandsReady, draftsFrom } from "../bands";
 import { Icon, moveTab, StudentDialog } from "../ui";
@@ -44,7 +50,7 @@ type BackupStatus = {
 
 export function SettingsPage({ session }: { session: Session }) {
   const [policy, setPolicy] = useState<Policy | null>(null);
-  const [tab, setTab] = useState<"preferences" | "policy" | "curriculum" | "operations">("preferences");
+  const [tab, setTab] = useState<"preferences" | "policy" | "curriculum" | "operations" | "whatsapp">("preferences");
   const [error, setError] = useState("");
   const [editing, setEditing] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -55,6 +61,10 @@ export function SettingsPage({ session }: { session: Session }) {
   const canEdit = session.actions.includes("grant.manage");
   const canBackup = session.actions.includes("backup.admin");
   const bands = policy?.bands && policy.bands.length >= 2 ? policy.bands : null;
+  const whatsapp = useWhatsappSession({ enabled: canEdit && tab === "whatsapp" });
+  const settingsTabs = canEdit
+    ? (["preferences", "policy", "curriculum", "operations", "whatsapp"] as const)
+    : (["preferences", "policy", "curriculum", "operations"] as const);
 
   function loadBackup() {
     if (!canBackup) return Promise.resolve();
@@ -87,11 +97,14 @@ export function SettingsPage({ session }: { session: Session }) {
       </div>
       {error ? <p className="error" role="alert">{error}</p> : null}
       {loading ? <p>Loading settings…</p> : null}
-      <div className="page-tabs" role="tablist" aria-label="Settings" onKeyDown={(event) => moveTab(event, ["preferences", "policy", "curriculum", "operations"] as const, tab, setTab)}>
+      <div className="page-tabs" role="tablist" aria-label="Settings" onKeyDown={(event) => moveTab(event, settingsTabs, tab, setTab)}>
         <button type="button" role="tab" aria-selected={tab === "preferences"} onClick={() => setTab("preferences")}>Preferences</button>
         <button type="button" role="tab" aria-selected={tab === "policy"} onClick={() => setTab("policy")}>Academic policy</button>
         <button type="button" role="tab" aria-selected={tab === "curriculum"} onClick={() => setTab("curriculum")}>Curriculum</button>
         <button type="button" role="tab" aria-selected={tab === "operations"} onClick={() => setTab("operations")}>Operations</button>
+        {canEdit ? (
+          <button type="button" role="tab" aria-selected={tab === "whatsapp"} onClick={() => setTab("whatsapp")}>WhatsApp</button>
+        ) : null}
       </div>
       {tab === "preferences" ? (
         <dl className="facts">
@@ -221,6 +234,55 @@ export function SettingsPage({ session }: { session: Session }) {
             <p>Remove the institute, people, courses, marks, and uploaded files. Setup starts again from the beginning.</p>
           </div>
           <button type="button" className="destructive" onClick={() => setResetting(true)}>Factory reset</button>
+        </div>
+      ) : null}
+      {tab === "whatsapp" && canEdit ? (
+        <div className="whatsapp-settings">
+          <section className="whatsapp-card">
+            <div className="whatsapp-card-head">
+              <div>
+                <h2>Connection</h2>
+                <p className="meta">
+                  {session.deployment_mode === "cloud"
+                    ? "WhatsApp send needs the local desktop host. Cloud-only installs cannot link a phone here."
+                    : "Link one WhatsApp account for the institute. Connect or disconnect here; scholarship send reuses this session."}
+                </p>
+              </div>
+            </div>
+            <WhatsappStatusBadge
+              connected={whatsapp.connected}
+              unavailable={whatsapp.unavailable || session.deployment_mode === "cloud"}
+              busy={whatsapp.busy}
+              error={whatsapp.error}
+              canManage={canEdit}
+              onConnect={() => whatsapp.connect()}
+              onDisconnect={() => {
+                if (window.confirm("Disconnect WhatsApp for this institute? Sends will need a new QR scan.")) {
+                  whatsapp.disconnect();
+                }
+              }}
+            />
+          </section>
+
+          <section className="whatsapp-card">
+            <div className="whatsapp-card-head">
+              <div>
+                <h2>Message templates</h2>
+                <p className="meta">
+                  Separate copy for qualified and not-qualified scholarship results. Style, wording, and {"{{office_phone}}"} are editable; parameter names stay fixed.
+                </p>
+              </div>
+            </div>
+            <WhatsappProfileEditor />
+          </section>
+
+          <WhatsappConnectDialog
+            open={whatsapp.dialogOpen}
+            canRefresh={canEdit}
+            paths={whatsapp.paths}
+            onClose={whatsapp.closeDialog}
+            onConnected={whatsapp.handleConnected}
+          />
         </div>
       ) : null}
       {backingUp ? (

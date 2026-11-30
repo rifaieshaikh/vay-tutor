@@ -17,8 +17,9 @@ from app.scholarships.importing import (
     inspect_workbook_sheets,
     revalidate_row,
 )
-from app.scholarships.marksheet import default_caption, render_marksheet
+from app.scholarships.marksheet import caption_for, default_caption, render_marksheet
 from app.scholarships.routes import _valid_phone
+from app.scholarships.scoring import score_entry
 from tests.test_m2 import bootstrap
 
 
@@ -72,14 +73,14 @@ def test_render_marksheet_jpeg():
         class_label="+2",
         subject_marks=72,
         gk_marks=18,
-        rank=1,
+        qualified=True,
     )
     assert payload[:2] == b"\xff\xd8"
     assert len(payload) > 10_000
-    assert Path(__file__).resolve().parents[1].joinpath(
-        "app/scholarships/assets/scholarship_marksheet_blank.jpg"
-    ).exists()
-    # Rank belongs on the Class row — not a stray digit in the gap above MARK LIST.
+    assets = Path(__file__).resolve().parents[1] / "app" / "scholarships" / "assets"
+    assert (assets / "scholarship_marksheet_blank.jpg").exists()
+    assert (assets / "scholarship_marksheet_fail_blank.jpg").exists()
+    # No rank drawn — gap above MARK LIST stays clean.
     image = Image.open(BytesIO(payload))
     gap = image.crop((220, 458, 480, 478))
     dark = sum(1 for px in gap.getdata() if sum(px) < 400)
@@ -93,15 +94,68 @@ def test_render_marksheet_jpeg():
         class_label="12",
         subject_marks=70,
         gk_marks=10,
-        rank=None,
+        qualified=True,
     )
     assert empty_roll[:2] == b"\xff\xd8"
+
+    fail = render_marksheet(
+        name="Bilal",
+        roll_number="R2",
+        school_name="GHSS",
+        stream="commerce",
+        class_label="12",
+        subject_marks=40,
+        gk_marks=5,
+        qualified=False,
+    )
+    assert fail[:2] == b"\xff\xd8"
+    assert len(fail) > 10_000
 
 
 def test_default_caption_includes_name():
     text = default_caption("Aisha")
     assert "Aisha" in text
     assert "9747" in text
+    assert "eligible" in text.casefold()
+
+
+def test_caption_for_qualified_and_not():
+    yes = caption_for("Aisha", qualified=True)
+    no = caption_for("Bilal", qualified=False)
+    assert "eligible" in yes.casefold()
+    assert "haven't qualified" in no.casefold()
+    assert "Keep going" in no
+
+
+def test_score_entry_moderation_and_threshold():
+    exam = {
+        "subject_max": 80,
+        "gk_max": 20,
+        "subject_moderation": 5,
+        "gk_moderation": 2,
+        "qualification_percent": 60,
+    }
+    scored = score_entry(78, 18, exam, marks_mode="components")
+    assert scored["moderated_subject"] == 80  # clamped
+    assert scored["moderated_gk"] == 20  # clamped
+    assert scored["total_marks"] == 100
+    assert scored["percentage"] == 100
+    assert scored["qualified"] is True
+
+    edge_pass = score_entry(48, 10, {**exam, "subject_moderation": 0, "gk_moderation": 0})
+    assert edge_pass["total_marks"] == 58
+    assert edge_pass["percentage"] == 58
+    assert edge_pass["qualified"] is False
+
+    edge_qualify = score_entry(48, 12, {**exam, "subject_moderation": 0, "gk_moderation": 0})
+    assert edge_qualify["percentage"] == 60
+    assert edge_qualify["qualified"] is True
+
+    total_only = score_entry(0, 0, exam, marks_mode="total", raw_total=55)
+    assert total_only["moderated_subject"] == 0
+    assert total_only["moderated_gk"] == 0
+    assert total_only["total_marks"] == 55
+    assert total_only["qualified"] is False
 
 
 def test_valid_phone_accepts_indian_mobile():
@@ -144,7 +198,7 @@ def test_inspect_skips_title_row_and_maps_mark_column():
     assert inspected["suggested_mapping"]["total_marks"] == 2
     assert inspected["status_column_index"] == 3
     assert inspected["raw_rows"][0]["included"] is True
-    assert inspected["raw_rows"][1]["included"] is False
+    assert inspected["raw_rows"][1]["included"] is True
     rows = build_rows_from_raw(
         raw_rows=inspected["raw_rows"],
         mapping=inspected["suggested_mapping"],
@@ -152,7 +206,9 @@ def test_inspect_skips_title_row_and_maps_mark_column():
     )
     assert rows[0]["total_marks"] == 90
     assert rows[0]["issues"] == []
-    assert rows[1]["included"] is False
+    assert rows[0]["marks_mode"] == "total"
+    assert rows[1]["included"] is True
+    assert rows[1]["total_marks"] == 40
 
 
 def test_build_rows_applies_school_default_and_nullable_fields():
@@ -207,10 +263,10 @@ def test_inspect_workbook_sheets_returns_each_sheet_with_sample():
     assert first["suggested_mapping"]["phone"] == 2
     assert first["suggested_mapping"]["total_marks"] == 3
     assert len(first["sample_rows"]) == 2
-    assert first["sample_rows"][1]["included"] is False
+    assert first["sample_rows"][1]["included"] is True
     assert second["name"] == "SCHOOL COPY"
     assert second["suggested_mapping"]["name"] == 0
-    assert second["raw_rows"][1]["included"] is False
+    assert second["raw_rows"][1]["included"] is True
 
 
 def test_competition_rank_ties():
@@ -252,6 +308,8 @@ def test_import_wizard_mapping_commit_publish_and_send_gate(client):
         json={"title": "Talent Search", "exam_date": "2026-04-12", "notes": ""},
     )
     assert exam.status_code == 200, exam.text
+    assert exam.json()["qualification_percent"] == 60
+    assert exam.json()["subject_moderation"] == 0
     exam_id = exam.json()["id"]
 
     uploaded = client.post(
@@ -321,6 +379,31 @@ def test_import_wizard_mapping_commit_publish_and_send_gate(client):
     aisha = next(item for item in entries if item["name"] == "Aisha")
     assert aisha["phone"] == "9876543210"
     assert aisha["rank"] == 1
+    assert aisha["percentage"] == 85
+    assert aisha["qualified"] is True
+    assert aisha["moderated_subject"] == 70
+    cara_entry = next(item for item in entries if item["name"] == "Cara")
+    assert cara_entry["percentage"] == 72
+    assert cara_entry["qualified"] is True
+
+    settings = client.patch(
+        f"/api/v1/scholarship-exams/{exam_id}",
+        json={"qualification_percent": 80, "subject_moderation": 5},
+    )
+    assert settings.status_code == 200, settings.text
+    assert settings.json()["qualification_percent"] == 80
+    assert settings.json()["subject_moderation"] == 5
+    after_settings = client.get(f"/api/v1/scholarship-exams/{exam_id}/entries").json()["items"]
+    aisha_after = next(item for item in after_settings if item["name"] == "Aisha")
+    assert aisha_after["moderated_subject"] == 75
+    assert aisha_after["total_marks"] == 90
+    assert aisha_after["percentage"] == 90
+    assert aisha_after["qualified"] is True
+    assert aisha_after["marksheet_file_id"] is None
+    cara_after = next(item for item in after_settings if item["name"] == "Cara")
+    assert cara_after["moderated_subject"] == 65
+    assert cara_after["percentage"] == 77
+    assert cara_after["qualified"] is False
 
     blocked = client.post(
         f"/api/v1/scholarship-entries/{aisha['id']}/send",

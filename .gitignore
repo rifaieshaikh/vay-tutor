@@ -19,3 +19,4 @@ desktop/host/.cache/
 
 # Puppeteer Chrome downloads for local WhatsApp sidecar
 desktop/host/whatsapp-service/.browsers/
+backend/.wwebjs_cache/

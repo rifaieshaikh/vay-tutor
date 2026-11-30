@@ -12,6 +12,7 @@ from app.academics.syllabus import seed_syllabus_templates
 from app.acl import ROLE_TEMPLATES
 from app.assessments.online import seed_assessment_type_templates
 from app.config import Settings
+from app.integrations.whatsapp.profiles import ensure_indexes as ensure_whatsapp_profile_indexes
 
 SCHOLARSHIP_ACTIONS = ("scholarship.view", "scholarship.upload", "scholarship.send")
 
@@ -157,6 +158,9 @@ async def ensure_schema(db: AsyncIOMotorDatabase) -> None:
     await db.scholarship_sends.create_index([("entry_id", 1), ("sent_at", -1)])
     await db.scholarship_imports.create_index([("institute_id", 1), ("exam_id", 1), ("state", 1)])
     await db.scholarship_imports.create_index([("exam_id", 1), ("created_at", -1)])
+    await ensure_whatsapp_profile_indexes(db)
+    await db.whatsapp_settings.create_index("institute_id", unique=True)
+
     acl_meta = await db.schema_meta.find_one({"_id": "scholarship_acl_v1"})
     if not acl_meta:
         for role_name, actions in ROLE_TEMPLATES.items():

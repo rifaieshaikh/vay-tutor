@@ -226,6 +226,8 @@ def validate_row_fields(
     gk_marks: Any,
     phone: str = "",
     total_marks: Any = "",
+    subject_max: int = SUBJECT_MAX,
+    gk_max: int = GK_MAX,
 ) -> tuple[dict[str, Any], list[dict[str, str]]]:
     issues: list[dict[str, str]] = []
     name_text = " ".join((name or "").split())
@@ -234,6 +236,9 @@ def validate_row_fields(
     class_text = " ".join((class_label or "").split())
     stream_raw = " ".join((stream or "").split())
     phone_text, phone_issue = soft_phone(phone)
+    subject_cap = max(1, int(subject_max or SUBJECT_MAX))
+    gk_cap = max(1, int(gk_max or GK_MAX))
+    total_cap = subject_cap + gk_cap
 
     if not name_text:
         issues.append({"field": "name", "message": "Enter a name."})
@@ -266,20 +271,22 @@ def validate_row_fields(
     subject_value: int | None = None
     gk_value: int | None = None
     total: int | None = None
+    marks_mode = "components"
 
     if total_raw and not subject_raw and not gk_raw:
-        total, total_issue = parse_marks(total_raw, TOTAL_MAX, required=True)
+        total, total_issue = parse_marks(total_raw, total_cap, required=True)
         if total_issue:
             issues.append({"field": "total_marks", "message": total_issue})
         else:
             # Single mark column (common in school result sheets): keep total; subject/GK blank→0.
             subject_value = 0
             gk_value = 0
+            marks_mode = "total"
     else:
-        subject_value, subject_issue = parse_marks(subject_raw, SUBJECT_MAX, required=True)
+        subject_value, subject_issue = parse_marks(subject_raw, subject_cap, required=True)
         if subject_issue:
             issues.append({"field": "subject_marks", "message": subject_issue})
-        gk_value, gk_issue = parse_marks(gk_raw, GK_MAX, required=False)
+        gk_value, gk_issue = parse_marks(gk_raw, gk_cap, required=False)
         if gk_issue:
             issues.append({"field": "gk_marks", "message": gk_issue})
         if gk_value is None and not gk_issue:
@@ -301,6 +308,7 @@ def validate_row_fields(
             "subject_marks": subject_value,
             "gk_marks": gk_value,
             "total_marks": total,
+            "marks_mode": marks_mode,
             "phone": phone_text,
             "issues": issues,
         },
@@ -315,23 +323,14 @@ def io_bytes(payload: bytes):
 
 
 def exclude_status_value(value: str) -> bool:
-    key = (value or "").strip().casefold()
-    if not key or key in {"-", "—", "–", "n/a", "na", "nil", "none"}:
-        return True
-    if key in {"not qualified", "disqualified", "nq", "no", "fail", "failed"}:
-        return True
+    """Legacy helper — status text no longer excludes rows (qualification is %-based)."""
     return False
 
 
 def _row_included_from_status(cells: list[str], status_index: int | None) -> bool:
-    if status_index is None or status_index >= len(cells):
-        return True
-    status_val = cells[status_index]
-    # Auto-exclude blank / text statuses (e.g. "-" / "NOT QUALIFIED"), not numeric amounts.
-    if status_val and re.fullmatch(r"[-+]?\d+(\.\d+)?", status_val):
-        return True
-    if not status_val or exclude_status_value(status_val):
-        return False
+    # Status column is ignored for eligibility; include all non-empty data rows.
+    # Empty junk (no cells with content) is already skipped by the inspector.
+    del cells, status_index
     return True
 
 
@@ -484,7 +483,12 @@ def flatten_sheet_rows(sheets: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return assign_ranks_to_rows(flat)
 
 
-def rebuild_sheet_rows(sheet: dict[str, Any]) -> dict[str, Any]:
+def rebuild_sheet_rows(
+    sheet: dict[str, Any],
+    *,
+    subject_max: int = SUBJECT_MAX,
+    gk_max: int = GK_MAX,
+) -> dict[str, Any]:
     next_sheet = dict(sheet)
     if not sheet.get("included", True):
         next_sheet["rows"] = []
@@ -497,6 +501,8 @@ def rebuild_sheet_rows(sheet: dict[str, Any]) -> dict[str, Any]:
         mapping=sheet.get("column_mapping") or {},
         defaults=sheet.get("defaults") or {},
         existing_rows=sheet.get("rows") or [],
+        subject_max=subject_max,
+        gk_max=gk_max,
     )
     return next_sheet
 
@@ -515,6 +521,8 @@ def build_rows_from_raw(
     mapping: dict[str, Any],
     defaults: dict[str, Any],
     existing_rows: list[dict[str, Any]] | None = None,
+    subject_max: int = SUBJECT_MAX,
+    gk_max: int = GK_MAX,
 ) -> list[dict[str, Any]]:
     if not mapping_complete(mapping):
         raise AppError(
@@ -556,6 +564,8 @@ def build_rows_from_raw(
             gk_marks=col("gk_marks"),
             phone=col("phone"),
             total_marks=col("total_marks"),
+            subject_max=subject_max,
+            gk_max=gk_max,
         )
         if "included" in prior:
             included = bool(prior.get("included"))
@@ -572,7 +582,13 @@ def build_rows_from_raw(
     return assign_ranks_to_rows(built)
 
 
-def revalidate_row(row: dict[str, Any], defaults: dict[str, Any] | None = None) -> dict[str, Any]:
+def revalidate_row(
+    row: dict[str, Any],
+    defaults: dict[str, Any] | None = None,
+    *,
+    subject_max: int = SUBJECT_MAX,
+    gk_max: int = GK_MAX,
+) -> dict[str, Any]:
     defaults = defaults or {}
     school = row.get("school_name") or defaults.get("school_name") or ""
     stream = row.get("stream")
@@ -589,7 +605,7 @@ def revalidate_row(row: dict[str, Any], defaults: dict[str, Any] | None = None) 
         row.get("total_marks") is not None
         and (subject in ("", 0, "0"))
         and (gk in ("", 0, "0"))
-    ):
+    ) or row.get("marks_mode") == "total":
         total_only = row.get("total_marks")
         subject = ""
         gk = ""
@@ -603,6 +619,8 @@ def revalidate_row(row: dict[str, Any], defaults: dict[str, Any] | None = None) 
         gk_marks=gk,
         phone=row.get("phone") or "",
         total_marks=total_only,
+        subject_max=subject_max,
+        gk_max=gk_max,
     )
     return {**row, **fields}
 

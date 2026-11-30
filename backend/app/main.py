@@ -25,6 +25,7 @@ from app.config import load_settings
 from app.dashboard.routes import router as dashboard_router
 from app.db import configure_mongo, connect, ensure_schema
 from app.errors import AppError, app_error_handler, error_body
+from app.integrations.whatsapp.routes import router as whatsapp_integration_router
 from app.jobs import process_due_jobs
 from app.reports.routes import router as reports_router
 from app.scholarships.routes import router as scholarship_router
@@ -141,6 +142,7 @@ def create_app() -> FastAPI:
     app.include_router(review_router)
     app.include_router(online_router)
     app.include_router(scholarship_router)
+    app.include_router(whatsapp_integration_router)
     app.include_router(reports_router)
 
     @app.middleware("http")

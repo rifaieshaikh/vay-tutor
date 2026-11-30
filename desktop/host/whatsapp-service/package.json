@@ -2,7 +2,7 @@
   "name": "vay-tutor-whatsapp-service",
   "private": true,
   "version": "1.0.0",
-  "description": "Local WhatsApp Web sidecar for scholarship marksheet sends.",
+  "description": "Local WhatsApp Web sidecar for institute messaging (multi-style send).",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"

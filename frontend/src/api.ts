@@ -3,8 +3,20 @@ export class ApiError extends Error {
   code: string;
   details: Record<string, string>;
 
-  constructor(status: number, body: { error?: { code?: string; message?: string; details?: Record<string, string> } }) {
-    super(body.error?.message || "The request failed.");
+  constructor(
+    status: number,
+    body: {
+      error?: { code?: string; message?: string; details?: Record<string, string> };
+      detail?: string | { msg?: string }[];
+    },
+  ) {
+    const detail =
+      typeof body.detail === "string"
+        ? body.detail
+        : Array.isArray(body.detail)
+          ? body.detail.map((item) => item?.msg).filter(Boolean).join("; ")
+          : "";
+    super(body.error?.message || detail || "The request failed.");
     this.status = status;
     this.code = body.error?.code || "request.failed";
     this.details = body.error?.details || {};

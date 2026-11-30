@@ -14,7 +14,11 @@ from pydantic import BaseModel, Field
 
 from app.deps import current_user, db, institute_resource, new_id, require, settings, write_audit
 from app.errors import AppError
-from app.scholarships import whatsapp as wa
+from app.integrations.whatsapp import engine as wa_engine
+from app.integrations.whatsapp.profiles import (
+    SCHOLARSHIP_MARKSHEET_KEY,
+    SCHOLARSHIP_MARKSHEET_NOT_QUALIFIED_KEY,
+)
 from app.scholarships.importing import (
     GK_MAX,
     SUBJECT_MAX,
@@ -25,7 +29,13 @@ from app.scholarships.importing import (
     revalidate_row,
     sheet_setup_ready,
 )
-from app.scholarships.marksheet import RENDER_VERSION, default_caption, render_marksheet
+from app.scholarships.marksheet import RENDER_VERSION, caption_for, render_marksheet
+from app.scholarships.scoring import (
+    exam_scoring_defaults,
+    infer_marks_mode,
+    normalize_exam_settings,
+    score_entry,
+)
 from app.security import name_key, phone_key
 
 router = APIRouter(prefix="/api/v1")
@@ -35,6 +45,17 @@ class ExamBody(BaseModel):
     title: str = Field(min_length=1, max_length=120)
     exam_date: str = ""
     notes: str = ""
+
+
+class ExamPatch(BaseModel):
+    title: str | None = None
+    exam_date: str | None = None
+    notes: str | None = None
+    subject_max: int | None = None
+    gk_max: int | None = None
+    subject_moderation: int | None = None
+    gk_moderation: int | None = None
+    qualification_percent: int | None = None
 
 
 class EntryPatch(BaseModel):
@@ -107,23 +128,47 @@ def _valid_phone(value: str) -> str:
     )
 
 
-RENDERED_FIELDS = ("name", "roll_number", "school_name", "stream", "class_label", "subject_marks", "gk_marks")
+RENDERED_FIELDS = (
+    "name",
+    "roll_number",
+    "school_name",
+    "stream",
+    "class_label",
+    "subject_marks",
+    "gk_marks",
+    "moderated_subject",
+    "moderated_gk",
+    "total_marks",
+    "qualified",
+)
 
 
 def _exam_public(row: dict, entry_count: int = 0) -> dict:
+    settings = normalize_exam_settings(row)
     return {
         "id": row["_id"],
         "title": row.get("title") or "",
         "exam_date": row.get("exam_date") or "",
         "notes": row.get("notes") or "",
-        "subject_max": row.get("subject_max") or SUBJECT_MAX,
-        "gk_max": row.get("gk_max") or GK_MAX,
+        "subject_max": settings["subject_max"],
+        "gk_max": settings["gk_max"],
+        "subject_moderation": settings["subject_moderation"],
+        "gk_moderation": settings["gk_moderation"],
+        "qualification_percent": settings["qualification_percent"],
         "entry_count": entry_count,
         "created_at": row.get("created_at").isoformat() if row.get("created_at") else None,
     }
 
 
 def _entry_public(row: dict) -> dict:
+    raw_subject = row.get("subject_marks")
+    raw_gk = row.get("gk_marks")
+    moderated_subject = row.get("moderated_subject")
+    moderated_gk = row.get("moderated_gk")
+    if moderated_subject is None:
+        moderated_subject = raw_subject
+    if moderated_gk is None:
+        moderated_gk = raw_gk
     return {
         "id": row["_id"],
         "exam_id": row["exam_id"],
@@ -132,9 +177,14 @@ def _entry_public(row: dict) -> dict:
         "school_name": row.get("school_name") or "",
         "stream": row.get("stream") or "",
         "class_label": row.get("class_label") or "",
-        "subject_marks": row.get("subject_marks"),
-        "gk_marks": row.get("gk_marks"),
+        "subject_marks": raw_subject,
+        "gk_marks": raw_gk,
+        "moderated_subject": moderated_subject,
+        "moderated_gk": moderated_gk,
         "total_marks": row.get("total_marks"),
+        "percentage": row.get("percentage"),
+        "qualified": row.get("qualified"),
+        "marks_mode": row.get("marks_mode") or "components",
         "rank": row.get("rank"),
         "phone": row.get("phone") or "",
         "status": row.get("status") or "draft",
@@ -221,13 +271,61 @@ def _import_public(row: dict) -> dict:
     }
 
 
-async def _recompute_exam_ranks(request: Request, exam_id: str) -> None:
+async def _ensure_exam_settings(request: Request, exam: dict) -> dict:
+    defaults = exam_scoring_defaults()
+    missing = [key for key in defaults if exam.get(key) is None]
+    if not missing:
+        return exam
+    settings = normalize_exam_settings(exam)
+    await db(request).scholarship_exams.update_one({"_id": exam["_id"]}, {"$set": settings})
+    exam.update(settings)
+    return exam
+
+
+def _score_fields_for_entry(entry: dict, exam: dict) -> dict:
+    mode = infer_marks_mode(
+        subject_marks=entry.get("subject_marks"),
+        gk_marks=entry.get("gk_marks"),
+        total_marks=entry.get("total_marks"),
+        marks_mode=entry.get("marks_mode"),
+    )
+    raw_total = entry.get("total_marks") if mode == "total" else None
+    return score_entry(
+        entry.get("subject_marks") or 0,
+        entry.get("gk_marks") or 0,
+        exam,
+        marks_mode=mode,
+        raw_total=raw_total,
+    )
+
+
+async def _recompute_exam_results(request: Request, exam_id: str, exam: dict | None = None) -> None:
+    if exam is None:
+        exam = await db(request).scholarship_exams.find_one({"_id": exam_id})
+    if exam is None:
+        return
+    exam = await _ensure_exam_settings(request, exam)
     rows = await db(request).scholarship_entries.find({"exam_id": exam_id}).to_list(length=5000)
-    ranked = assign_ranks_to_entries(rows)
+    scored_rows = []
+    for row in rows:
+        scored = {**row, **_score_fields_for_entry(row, exam)}
+        scored_rows.append(scored)
+    ranked = assign_ranks_to_entries(scored_rows)
     for row in ranked:
         await db(request).scholarship_entries.update_one(
             {"_id": row["_id"]},
-            {"$set": {"rank": row.get("rank"), "marksheet_file_id": None}},
+            {
+                "$set": {
+                    "marks_mode": row.get("marks_mode"),
+                    "moderated_subject": row.get("moderated_subject"),
+                    "moderated_gk": row.get("moderated_gk"),
+                    "total_marks": row.get("total_marks"),
+                    "percentage": row.get("percentage"),
+                    "qualified": row.get("qualified"),
+                    "rank": row.get("rank"),
+                    "marksheet_file_id": None,
+                }
+            },
         )
 
 
@@ -298,8 +396,7 @@ async def create_exam(request: Request, body: ExamBody) -> dict:
         "title": title,
         "exam_date": _text(body.exam_date, 32, "exam_date"),
         "notes": _text(body.notes, 500, "notes"),
-        "subject_max": SUBJECT_MAX,
-        "gk_max": GK_MAX,
+        **exam_scoring_defaults(),
         "created_at": _now(),
         "created_by": actor["_id"],
     }
@@ -333,7 +430,80 @@ async def import_template(request: Request):
 async def get_exam(request: Request, exam_id: str) -> dict:
     actor = await current_user(request)
     require(actor, "scholarship.view", institute_resource(actor))
-    exam = await _owned_exam(request, actor, exam_id)
+    exam = await _ensure_exam_settings(request, await _owned_exam(request, actor, exam_id))
+    count = await db(request).scholarship_entries.count_documents({"exam_id": exam_id})
+    return _exam_public(exam, count)
+
+
+@router.patch("/scholarship-exams/{exam_id}")
+async def patch_exam(request: Request, exam_id: str, body: ExamPatch) -> dict:
+    actor = await current_user(request)
+    require(actor, "scholarship.upload", institute_resource(actor))
+    exam = await _ensure_exam_settings(request, await _owned_exam(request, actor, exam_id))
+    updates: dict = {}
+    if body.title is not None:
+        title = _text(body.title, 120, "title")
+        if not title:
+            raise AppError(422, "scholarship.title", "Enter a title.", field="title")
+        updates["title"] = title
+    if body.exam_date is not None:
+        updates["exam_date"] = _text(body.exam_date, 32, "exam_date")
+    if body.notes is not None:
+        updates["notes"] = _text(body.notes, 500, "notes")
+
+    settings = normalize_exam_settings(exam)
+    scoring_changed = False
+    if body.subject_max is not None:
+        if body.subject_max < 1:
+            raise AppError(422, "scholarship.subject_max", "Subject max must be at least 1.", field="subject_max")
+        settings["subject_max"] = int(body.subject_max)
+        scoring_changed = True
+    if body.gk_max is not None:
+        if body.gk_max < 1:
+            raise AppError(422, "scholarship.gk_max", "GK max must be at least 1.", field="gk_max")
+        settings["gk_max"] = int(body.gk_max)
+        scoring_changed = True
+    if body.subject_moderation is not None:
+        if body.subject_moderation < 0:
+            raise AppError(
+                422, "scholarship.subject_moderation", "Moderation cannot be negative.", field="subject_moderation"
+            )
+        settings["subject_moderation"] = int(body.subject_moderation)
+        scoring_changed = True
+    if body.gk_moderation is not None:
+        if body.gk_moderation < 0:
+            raise AppError(422, "scholarship.gk_moderation", "Moderation cannot be negative.", field="gk_moderation")
+        settings["gk_moderation"] = int(body.gk_moderation)
+        scoring_changed = True
+    if body.qualification_percent is not None:
+        if body.qualification_percent < 0 or body.qualification_percent > 100:
+            raise AppError(
+                422,
+                "scholarship.qualification_percent",
+                "Qualification percent must be between 0 and 100.",
+                field="qualification_percent",
+            )
+        settings["qualification_percent"] = int(body.qualification_percent)
+        scoring_changed = True
+
+    if scoring_changed:
+        updates.update(settings)
+    if not updates:
+        count = await db(request).scholarship_entries.count_documents({"exam_id": exam_id})
+        return _exam_public(exam, count)
+
+    await db(request).scholarship_exams.update_one({"_id": exam_id}, {"$set": updates})
+    exam.update(updates)
+    if scoring_changed:
+        await _recompute_exam_results(request, exam_id, exam)
+    await write_audit(
+        request,
+        actor,
+        "scholarship.exam.patch",
+        None,
+        {"exam_id": exam_id, "scoring_changed": scoring_changed},
+        institute_resource(actor),
+    )
     count = await db(request).scholarship_entries.count_documents({"exam_id": exam_id})
     return _exam_public(exam, count)
 
@@ -342,13 +512,21 @@ async def get_exam(request: Request, exam_id: str) -> dict:
 async def list_entries(request: Request, exam_id: str) -> dict:
     actor = await current_user(request)
     require(actor, "scholarship.view", institute_resource(actor))
-    await _owned_exam(request, actor, exam_id)
+    exam = await _ensure_exam_settings(request, await _owned_exam(request, actor, exam_id))
     rows = (
         await db(request)
         .scholarship_entries.find({"exam_id": exam_id, "institute_id": actor["institute_id"]})
         .sort([("rank", 1), ("name_key", 1)])
         .to_list(length=5000)
     )
+    if any(row.get("qualified") is None for row in rows):
+        await _recompute_exam_results(request, exam_id, exam)
+        rows = (
+            await db(request)
+            .scholarship_entries.find({"exam_id": exam_id, "institute_id": actor["institute_id"]})
+            .sort([("rank", 1), ("name_key", 1)])
+            .to_list(length=5000)
+        )
     return {"items": [_entry_public(row) for row in rows]}
 
 
@@ -548,6 +726,13 @@ async def patch_import(request: Request, import_id: str, body: ImportPatch) -> d
             }
         ]
 
+    exam = await _ensure_exam_settings(
+        request, await _owned_exam(request, actor, item["exam_id"])
+    )
+    exam_settings = normalize_exam_settings(exam)
+    subject_max = exam_settings["subject_max"]
+    gk_max = exam_settings["gk_max"]
+
     by_id = {sheet["id"]: dict(sheet) for sheet in sheets}
     rebuild_ids: set[str] = set()
 
@@ -581,7 +766,7 @@ async def patch_import(request: Request, import_id: str, body: ImportPatch) -> d
     for sheet in sheets:
         current = by_id[sheet["id"]]
         if sheet["id"] in rebuild_ids:
-            current = rebuild_sheet_rows(current)
+            current = rebuild_sheet_rows(current, subject_max=subject_max, gk_max=gk_max)
         next_sheets.append(current)
 
     flat_rows = flatten_sheet_rows(next_sheets)
@@ -615,7 +800,9 @@ async def patch_import(request: Request, import_id: str, body: ImportPatch) -> d
                 ),
                 {},
             )
-            by_row[patch.id] = revalidate_row(row, defaults)
+            by_row[patch.id] = revalidate_row(
+                row, defaults, subject_max=subject_max, gk_max=gk_max
+            )
         # Write row edits back into their sheets.
         sheet_rows: dict[str, list] = {sheet["id"]: [] for sheet in next_sheets}
         for row in flat_rows:
@@ -656,6 +843,12 @@ async def commit_import(request: Request, import_id: str) -> dict:
     if active and not all(sheet_setup_ready(sheet) for sheet in active):
         raise AppError(422, "scholarship.import.setup", "Finish school and mapping for every included sheet.")
 
+    exam_id = item["exam_id"]
+    exam = await _ensure_exam_settings(request, await _owned_exam(request, actor, exam_id))
+    exam_settings = normalize_exam_settings(exam)
+    subject_max = exam_settings["subject_max"]
+    gk_max = exam_settings["gk_max"]
+
     included = [row for row in (item.get("rows") or flatten_sheet_rows(sheets)) if row.get("included")]
     revalidated = []
     for row in included:
@@ -663,7 +856,9 @@ async def commit_import(request: Request, import_id: str) -> dict:
             (sheet.get("defaults") or {} for sheet in sheets if sheet.get("id") == row.get("sheet_id")),
             item.get("defaults") or {},
         )
-        revalidated.append(revalidate_row(row, defaults))
+        revalidated.append(
+            revalidate_row(row, defaults, subject_max=subject_max, gk_max=gk_max)
+        )
     included = assign_ranks_to_entries(revalidated)
     invalid = [row for row in included if row.get("issues")]
     if invalid:
@@ -675,7 +870,6 @@ async def commit_import(request: Request, import_id: str) -> dict:
     if not included:
         raise AppError(422, "scholarship.import.empty", "Include at least one student row.")
 
-    exam_id = item["exam_id"]
     exam_dates = [
         (sheet.get("defaults") or {}).get("exam_date") or ""
         for sheet in active
@@ -706,6 +900,15 @@ async def commit_import(request: Request, import_id: str) -> dict:
         match = by_roll.get(roll.casefold()) if roll else None
         if match is None:
             match = by_name_school.get((key_name, school.casefold()))
+        raw_subject = row.get("subject_marks") or 0
+        raw_gk = row.get("gk_marks") or 0
+        scored = score_entry(
+            raw_subject,
+            raw_gk,
+            exam,
+            marks_mode=row.get("marks_mode"),
+            raw_total=row.get("total_marks"),
+        )
         fields = {
             "name": row.get("name") or "",
             "name_key": key_name,
@@ -713,11 +916,9 @@ async def commit_import(request: Request, import_id: str) -> dict:
             "school_name": school,
             "stream": row.get("stream") or "",
             "class_label": row.get("class_label") or "",
-            "subject_marks": row.get("subject_marks") or 0,
-            "gk_marks": row.get("gk_marks") or 0,
-            "total_marks": row.get("total_marks")
-            if row.get("total_marks") is not None
-            else int(row.get("subject_marks") or 0) + int(row.get("gk_marks") or 0),
+            "subject_marks": raw_subject,
+            "gk_marks": raw_gk,
+            **scored,
             "rank": row.get("rank"),
             "status": "draft",
             "marksheet_file_id": None,
@@ -752,7 +953,7 @@ async def commit_import(request: Request, import_id: str) -> dict:
             by_name_school[(key_name, school.casefold())] = doc
             created += 1
 
-    await _recompute_exam_ranks(request, exam_id)
+    await _recompute_exam_results(request, exam_id, exam)
     now = _now()
     await db(request).scholarship_imports.update_one(
         {"_id": import_id},
@@ -791,6 +992,10 @@ async def patch_entry(request: Request, entry_id: str, body: EntryPatch) -> dict
     actor = await current_user(request)
     require(actor, "scholarship.upload", institute_resource(actor))
     entry = await _owned_entry(request, actor, entry_id)
+    exam = await _ensure_exam_settings(
+        request, await _owned_exam(request, actor, entry["exam_id"])
+    )
+    settings = normalize_exam_settings(exam)
     updates: dict = {}
     if body.name is not None:
         name = _text(body.name, 120, "name")
@@ -810,9 +1015,13 @@ async def patch_entry(request: Request, entry_id: str, body: EntryPatch) -> dict
     if body.class_label is not None:
         updates["class_label"] = _text(body.class_label, 40, "class_label")
     if body.subject_marks is not None:
-        updates["subject_marks"] = _marks(body.subject_marks, "Subject marks", SUBJECT_MAX)
+        updates["subject_marks"] = _marks(body.subject_marks, "Subject marks", settings["subject_max"])
+        if entry.get("marks_mode") == "total":
+            updates["marks_mode"] = "components"
     if body.gk_marks is not None:
-        updates["gk_marks"] = _marks(body.gk_marks, "GK marks", GK_MAX)
+        updates["gk_marks"] = _marks(body.gk_marks, "GK marks", settings["gk_max"])
+        if entry.get("marks_mode") == "total":
+            updates["marks_mode"] = "components"
     if body.phone is not None:
         if body.phone.strip():
             phone = _valid_phone(body.phone)
@@ -823,9 +1032,8 @@ async def patch_entry(request: Request, entry_id: str, body: EntryPatch) -> dict
             updates["phone_key"] = ""
 
     if "subject_marks" in updates or "gk_marks" in updates:
-        subject = updates.get("subject_marks", entry.get("subject_marks") or 0)
-        gk = updates.get("gk_marks", entry.get("gk_marks") or 0)
-        updates["total_marks"] = int(subject) + int(gk)
+        merged = {**entry, **updates}
+        updates.update(_score_fields_for_entry(merged, exam))
 
     if any(field in updates for field in RENDERED_FIELDS):
         updates["marksheet_file_id"] = None
@@ -835,7 +1043,7 @@ async def patch_entry(request: Request, entry_id: str, body: EntryPatch) -> dict
     await db(request).scholarship_entries.update_one({"_id": entry_id}, {"$set": updates})
     entry.update(updates)
     if "subject_marks" in updates or "gk_marks" in updates or "total_marks" in updates:
-        await _recompute_exam_ranks(request, entry["exam_id"])
+        await _recompute_exam_results(request, entry["exam_id"], exam)
         entry = await _owned_entry(request, actor, entry_id)
     return _entry_public(entry)
 
@@ -844,14 +1052,14 @@ async def patch_entry(request: Request, entry_id: str, body: EntryPatch) -> dict
 async def publish_entries(request: Request, exam_id: str, body: PublishBody) -> dict:
     actor = await current_user(request)
     require(actor, "scholarship.upload", institute_resource(actor))
-    await _owned_exam(request, actor, exam_id)
+    exam = await _ensure_exam_settings(request, await _owned_exam(request, actor, exam_id))
     query: dict = {"exam_id": exam_id, "institute_id": actor["institute_id"], "status": "draft"}
     if body.entry_ids:
         query["_id"] = {"$in": body.entry_ids}
     result = await db(request).scholarship_entries.update_many(
         query, {"$set": {"status": "published", "marksheet_file_id": None}}
     )
-    await _recompute_exam_ranks(request, exam_id)
+    await _recompute_exam_results(request, exam_id, exam)
     await write_audit(
         request,
         actor,
@@ -870,16 +1078,22 @@ async def publish_entries(request: Request, exam_id: str, body: PublishBody) -> 
 
 
 async def _store_marksheet(request: Request, actor: dict, entry: dict) -> dict:
+    if entry.get("qualified") is None or entry.get("moderated_subject") is None:
+        exam = await db(request).scholarship_exams.find_one({"_id": entry["exam_id"]})
+        if exam:
+            scored = _score_fields_for_entry(entry, exam)
+            entry.update(scored)
+            await db(request).scholarship_entries.update_one({"_id": entry["_id"]}, {"$set": scored})
     jpeg = render_marksheet(
         name=entry.get("name") or "",
         roll_number=entry.get("roll_number") or "",
         school_name=entry.get("school_name") or "",
         stream=entry.get("stream") or "",
         class_label=entry.get("class_label") or "",
-        subject_marks=entry.get("subject_marks") or 0,
-        gk_marks=entry.get("gk_marks") or 0,
+        subject_marks=entry.get("moderated_subject", entry.get("subject_marks") or 0),
+        gk_marks=entry.get("moderated_gk", entry.get("gk_marks") or 0),
         total_marks=entry.get("total_marks"),
-        rank=entry.get("rank"),
+        qualified=bool(entry.get("qualified", True)),
     )
     file_id = new_id()
     folder = Path(settings(request).data_dir) / "files"
@@ -966,14 +1180,6 @@ async def send_entry(request: Request, entry_id: str, body: SendBody) -> dict:
         )
     phone = _valid_phone(body.phone)
 
-    status = await wa.status()
-    if not status.get("connected"):
-        raise AppError(
-            409,
-            "whatsapp.not_connected",
-            "WhatsApp is not connected. Scan the QR code, then send again.",
-        )
-
     file_doc = None
     if entry.get("marksheet_file_id"):
         file_doc = await db(request).files.find_one(
@@ -982,11 +1188,36 @@ async def send_entry(request: Request, entry_id: str, body: SendBody) -> dict:
     if not _marksheet_cache_valid(file_doc):
         file_doc = await _store_marksheet(request, actor, entry)
 
-    caption = default_caption(entry.get("name") or "")
+    exam = await db(request).scholarship_exams.find_one(
+        {"_id": entry["exam_id"], "institute_id": actor["institute_id"]}
+    )
+    if entry.get("qualified") is None and exam:
+        scored = _score_fields_for_entry(entry, exam)
+        entry.update(scored)
+    exam_title = (exam or {}).get("title") or "EXAM 2026-27"
+    qualified = bool(entry.get("qualified", True))
+    profile_key = (
+        SCHOLARSHIP_MARKSHEET_KEY if qualified else SCHOLARSHIP_MARKSHEET_NOT_QUALIFIED_KEY
+    )
     send_id = new_id()
+    caption = caption_for(entry.get("name") or "", qualified=qualified)
     try:
-        result = await wa.send_marksheet(phone, file_doc["path"], caption)
+        result = await wa_engine.send(
+            db(request),
+            actor["institute_id"],
+            key=profile_key,
+            phone=phone,
+            params={
+                "name": entry.get("name") or "Student",
+                "exam_title": exam_title,
+            },
+            media_path=file_doc["path"],
+            filename=file_doc.get("filename") or "scholarship-marksheet.jpg",
+        )
+        caption = result.get("text") or caption
+        provider = result.get("provider")
     except AppError as exc:
+        caption = caption or caption_for(entry.get("name") or "", qualified=qualified)
         await db(request).scholarship_entries.update_one(
             {"_id": entry_id},
             {
@@ -1041,7 +1272,8 @@ async def send_entry(request: Request, entry_id: str, body: SendBody) -> dict:
             "status": "sent",
             "message_preview": caption[:200],
             "actor_user_id": actor["_id"],
-            "provider": result,
+            "provider": provider,
+            "profile_key": profile_key,
         }
     )
     await write_audit(
@@ -1049,7 +1281,7 @@ async def send_entry(request: Request, entry_id: str, body: SendBody) -> dict:
         actor,
         "scholarship.send",
         None,
-        {"entry_id": entry_id, "phone_key": phone_key(phone)},
+        {"entry_id": entry_id, "phone_key": phone_key(phone), "qualified": qualified},
         institute_resource(actor),
     )
     entry.update(
@@ -1063,25 +1295,3 @@ async def send_entry(request: Request, entry_id: str, body: SendBody) -> dict:
         }
     )
     return {"entry": _entry_public(entry), "caption": caption}
-
-
-@router.get("/whatsapp/status")
-async def whatsapp_status(request: Request) -> dict:
-    actor = await current_user(request)
-    require(actor, "scholarship.send", institute_resource(actor))
-    return await wa.status()
-
-
-@router.get("/whatsapp/qr")
-async def whatsapp_qr(request: Request) -> dict:
-    actor = await current_user(request)
-    require(actor, "scholarship.send", institute_resource(actor))
-    return await wa.qr()
-
-
-@router.post("/whatsapp/logout")
-async def whatsapp_logout(request: Request) -> dict:
-    actor = await current_user(request)
-    # Disconnecting the shared institute session is admin-only.
-    require(actor, "grant.manage", institute_resource(actor))
-    return await wa.logout()
