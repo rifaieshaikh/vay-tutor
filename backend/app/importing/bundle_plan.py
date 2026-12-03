@@ -5,7 +5,8 @@ from __future__ import annotations
 import math
 from datetime import datetime
 
-from app.academics.curriculum import active_exam_type, active_kind, public_exam_types, public_kinds
+from app.academics.curriculum import active_exam_type, active_kind, public_kinds
+from app.assessments.online import course_exam_types
 from app.academics.syllabus import resolve_syllabus_scope
 from app.errors import AppError
 from app.importing.counts import _add, _same_mark, empty_counts
@@ -67,7 +68,7 @@ async def annotate_bundle_plan(db, plan: dict, job: dict) -> None:
     paper_ids = {item["_id"] for item in papers}
     institute = await db.institutes.find_one({"_id": institute_id})
     kinds = public_kinds((institute or {}).get("curriculum_kinds"))
-    exam_types = public_exam_types((institute or {}).get("exam_types"))
+    exam_types = await course_exam_types(db, course_id)
     exams = await db.exams.find({"institute_id": institute_id, "course_id": course_id}).to_list(length=500)
     course_batches = {
         item["_id"]: item

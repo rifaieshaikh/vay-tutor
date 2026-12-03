@@ -58,13 +58,38 @@ def backup_status(data_dir: Path) -> dict[str, Any]:
     }
 
 
-def _tool(name: str) -> str:
+def _tool_search_dirs() -> list[Path]:
+    """Places to look when PATH / MONGO_TOOLS_DIR do not already provide the binary."""
+    dirs: list[Path] = []
     tools = os.environ.get("MONGO_TOOLS_DIR", "").strip()
+    if tools:
+        dirs.append(Path(tools))
+    # Repo checkout: desktop host ships mongodump/mongorestore next to mongod.
+    root = Path(__file__).resolve().parents[2]
+    dirs.extend(
+        [
+            root / "desktop" / "host" / "resources" / "mongo",
+            root / "desktop" / "resources" / "mongo",
+        ]
+    )
+    if os.name == "nt":
+        dirs.append(root / "desktop" / "release" / "win-unpacked" / "resources" / "mongo")
+    else:
+        dirs.extend(
+            [
+                Path("/opt/homebrew/opt/mongodb-database-tools/bin"),
+                Path("/usr/local/opt/mongodb-database-tools/bin"),
+            ]
+        )
+    return dirs
+
+
+def _tool(name: str) -> str:
     suffix = ".exe" if os.name == "nt" and not name.endswith(".exe") else ""
     binary = f"{name}{suffix}"
-    if tools:
-        candidate = Path(tools) / binary
-        if candidate.is_file():
+    for folder in _tool_search_dirs():
+        candidate = folder / binary
+        if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
     found = shutil.which(binary) or shutil.which(name)
     if found:

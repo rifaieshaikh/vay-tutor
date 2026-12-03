@@ -1,7 +1,9 @@
 import { FormEvent, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { Pager } from "../academics/lists";
 import { api } from "../api";
 import { Icon, StudentDialog } from "../ui";
+import { RegisterPage } from "../layouts/PageShells";
 
 type Event = {
   id: string;
@@ -151,22 +153,21 @@ export function AuditPage() {
   }
 
   return (
-    <section className="panel wide">
-      <div className="page-title">
-        <div>
-          <p className="eyebrow">Administration</p>
-          <h1>Audit</h1>
-        </div>
-        <div className="actions">
+    <RegisterPage
+      eyebrow="Administration"
+      title="Activity log"
+      actions={(
+        <>
           {query ? <button type="button" className="chip-button" onClick={() => write({ q: "", page: 1 })}>Search: {query}</button> : null}
           {action ? <button type="button" className="chip-button" onClick={() => write({ action: "", page: 1 })}>Action: {actionLabel(action)}</button> : null}
           {on ? <button type="button" className="chip-button" onClick={() => write({ on: "", page: 1 })}>Date: {on}</button> : null}
           <div className="icon-actions">
             {active.length ? <button type="button" onClick={() => write({ q: "", action: "", on: "", page: 1 })} aria-label="Clear filters" title="Clear filters"><Icon name="clear" /></button> : null}
-            <button type="button" onClick={() => { setDraftQuery(query); setDraftAction(action); setDraftOn(on); setFiltersOpen(true); }} aria-label={active.length ? `Filters, ${active.length} applied` : "Filters"} title="Filters"><Icon name="filter" /></button>
+            <button type="button" onClick={() => { setDraftQuery(query); setDraftAction(action); setDraftOn(on); setFiltersOpen(true); }} aria-label={active.length ? `More filters, ${active.length} applied` : "More filters"} title="Filters"><Icon name="filter" /></button>
           </div>
-        </div>
-      </div>
+        </>
+      )}
+    >
       <p className="meta">These events stay as they were written.</p>
       {error ? <p className="error" role="alert">{error}</p> : null}
       <p className="filter-row"><span>{loading ? "Loading audit…" : `${total} event${total === 1 ? "" : "s"}`}</span></p>
@@ -202,12 +203,15 @@ export function AuditPage() {
           </table>
         </div>
       ) : null}
-      {pages > 1 ? (
-        <p className="pager">
-          <button type="button" className="quiet" disabled={page <= 1} onClick={() => write({ page: page - 1 })}>Previous</button>
-          <span>Page {page} of {pages}</span>
-          <button type="button" className="quiet" disabled={page >= pages} onClick={() => write({ page: page + 1 })}>Next</button>
-        </p>
+      {total > 0 ? (
+        <Pager
+          from={(page - 1) * (pages > 0 ? Math.ceil(total / pages) : items.length || 1) + 1}
+          to={Math.min(total, (page - 1) * (pages > 0 ? Math.ceil(total / pages) : items.length || 1) + items.length)}
+          total={total}
+          page={page}
+          pages={pages}
+          onPage={(nextPage) => write({ page: nextPage })}
+        />
       ) : null}
       {filtersOpen ? (
         <StudentDialog title="Filters" onClose={() => setFiltersOpen(false)}>
@@ -228,6 +232,6 @@ export function AuditPage() {
           </form>
         </StudentDialog>
       ) : null}
-    </section>
+    </RegisterPage>
   );
 }

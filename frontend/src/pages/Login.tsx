@@ -1,6 +1,7 @@
 import { FormEvent, useState } from "react";
 import { api } from "../api";
-import { Icon } from "../ui";
+import { AuthLayout } from "../layouts/PageShells";
+import { Button, Icon, Text } from "../ui";
 
 type LoginResult = { verification?: string; challenge?: string };
 
@@ -88,9 +89,10 @@ export function LoginPage({ onReady }: { onReady: () => Promise<void> }) {
   }
 
   return (
+    <AuthLayout>
     <section className="panel narrow">
-      <p className="eyebrow">Vay Tutor</p>
-      <h1>Sign in</h1>
+      <Text role="eyebrow">Vay Tutor</Text>
+      <Text role="pageTitle">Sign in</Text>
       {challenge ? (
         <form onSubmit={verify}>
           <p>Enter the current authentication code for this account.</p>
@@ -100,8 +102,8 @@ export function LoginPage({ onReady }: { onReady: () => Promise<void> }) {
           </label>
           {error ? <p className="error" role="alert">{error}</p> : null}
           <div className="dialog-actions">
-            <button type="button" className="secondary" onClick={back}>Back</button>
-            <button type="submit" disabled={pending}>{pending ? "Checking…" : "Continue"}</button>
+            <Button variant="secondary" onClick={back}>Back</Button>
+            <Button type="submit" pending={pending} pendingLabel="Checking…">Continue</Button>
           </div>
         </form>
       ) : recovery ? (
@@ -121,8 +123,8 @@ export function LoginPage({ onReady }: { onReady: () => Promise<void> }) {
           </label>
           {error ? <p className="error" role="alert">{error}</p> : null}
           <div className="dialog-actions">
-            <button type="button" className="secondary" onClick={() => { setRecovery(false); setError(""); }}>Back</button>
-            <button type="submit" disabled={pending}>{pending ? "Saving…" : "Set password"}</button>
+            <Button variant="secondary" onClick={() => { setRecovery(false); setError(""); }}>Back</Button>
+            <Button type="submit" pending={pending} pendingLabel="Saving…">Set password</Button>
           </div>
         </form>
       ) : (
@@ -141,10 +143,11 @@ export function LoginPage({ onReady }: { onReady: () => Promise<void> }) {
             </span>
           </label>
           {error ? <p className="error" role="alert">{error}</p> : null}
-          <button type="submit" disabled={pending}>{pending ? "Signing in…" : "Sign in"}</button>
-          <p><button type="button" className="quiet" onClick={() => { setRecovery(true); setError(""); }}>Use a recovery code</button></p>
+          <Button type="submit" pending={pending} pendingLabel="Signing in…">Sign in</Button>
+          <p><Button variant="quiet" onClick={() => { setRecovery(true); setError(""); }}>Use a recovery code</Button></p>
         </form>
       )}
     </section>
+    </AuthLayout>
   );
 }

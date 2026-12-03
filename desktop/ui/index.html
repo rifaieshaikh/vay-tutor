@@ -8,15 +8,16 @@
   </head>
   <body>
     <main>
-      <p class="eyebrow">Client-only installation</p>
-      <h1>Connect to the host</h1>
+      <p class="eyebrow">Vay Tutor</p>
+      <h1>Connect to your institute</h1>
       <p class="lead">
-        This installation opens the institute on the Vay Tutor host. Pages stay in tabs
-        on that host. It does not install the database or keep institute records on this computer.
+        Enter the institute address your administrator gave you. This app opens your institute in tabs;
+        records stay on the host, not on this computer.
       </p>
       <form id="connect-form">
-        <label for="host">Host address</label>
+        <label for="host">Institute address</label>
         <input id="host" name="host" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://host:8443" required />
+        <p class="meta">Ask your administrator for this address if you do not have it.</p>
         <button id="connect" type="submit">Connect</button>
         <p id="status" role="status"></p>
       </form>

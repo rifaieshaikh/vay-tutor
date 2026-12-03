@@ -17,14 +17,14 @@ const RULES: [RegExp, Crumb[]][] = [
     { label: "Enquiries" },
   ]],
   [/^\/students\/admissions\/new$/, [
-    { label: "Admissions", to: "/students/admissions" },
+    { label: "Applications", to: "/students/admissions" },
     { label: "New admission" },
   ]],
   [/^\/students\/admissions\/[^/]+$/, [
-    { label: "Admissions", to: "/students/admissions" },
+    { label: "Applications", to: "/students/admissions" },
     { label: "Admission" },
   ]],
-  [/^\/students\/admissions$/, [{ label: "Admissions" }]],
+  [/^\/students\/admissions$/, [{ label: "Applications" }]],
   [/^\/students\/[^/]+$/, [
     { label: "Students", to: "/students" },
     { label: "Student" },
@@ -62,43 +62,43 @@ const RULES: [RegExp, Crumb[]][] = [
   ]],
   [/^\/ecr\/import$/, [
     { label: "Assessments", to: "/ecr" },
-    { label: "ECR", to: "/ecr" },
+    { label: "Exam register", to: "/ecr" },
     { label: "Import exams" },
   ]],
   [/^\/ecr\/exams\/[^/]+\/import$/, [
     { label: "Assessments", to: "/ecr" },
-    { label: "ECR", to: "/ecr" },
+    { label: "Exam register", to: "/ecr" },
     { label: "Upload marklist" },
   ]],
   [/^\/ecr\/[^/]+$/, [
     { label: "Assessments", to: "/ecr" },
-    { label: "ECR", to: "/ecr" },
+    { label: "Exam register", to: "/ecr" },
     { label: "Register" },
   ]],
   [/^\/ecr$/, [
     { label: "Assessments", to: "/ecr" },
-    { label: "ECR" },
+    { label: "Exam register" },
   ]],
   [/^\/import$/, [
     { label: "Assessments", to: "/ecr" },
-    { label: "ECR", to: "/ecr" },
+    { label: "Exam register", to: "/ecr" },
   ]],
   [/^\/cards$/, [
     { label: "Reports", to: "/cards" },
-    { label: "Progress Cards" },
+    { label: "Progress cards" },
   ]],
   [/^\/views$/, [
     { label: "Reports", to: "/views" },
-    { label: "Academic Views" },
+    { label: "Academic performance" },
   ]],
   [/^\/institute\/branches\/[^/]+$/, [
     { label: "Academics", to: "/institute" },
-    { label: "Institute", to: "/institute" },
+    { label: "Branches", to: "/institute" },
     { label: "Branch" },
   ]],
   [/^\/institute$/, [
     { label: "Academics", to: "/institute" },
-    { label: "Institute" },
+    { label: "Branches" },
   ]],
   [/^\/courses\/[^/]+$/, [
     { label: "Academics", to: "/institute" },
@@ -119,26 +119,24 @@ const RULES: [RegExp, Crumb[]][] = [
     { label: "Batches" },
   ]],
   [/^\/teachers\/[^/]+$/, [
-    { label: "Staff", to: "/teachers" },
     { label: "Teachers", to: "/teachers" },
     { label: "Teacher" },
   ]],
   [/^\/teachers$/, [
-    { label: "Staff", to: "/teachers" },
     { label: "Teachers" },
   ]],
   [/^\/access\/[^/]+$/, [
     { label: "Administration", to: "/access" },
-    { label: "Users and Access", to: "/access" },
+    { label: "Users and access", to: "/access" },
     { label: "User" },
   ]],
   [/^\/access$/, [
     { label: "Administration", to: "/access" },
-    { label: "Users and Access" },
+    { label: "Users and access" },
   ]],
   [/^\/audit$/, [
     { label: "Administration", to: "/audit" },
-    { label: "Audit" },
+    { label: "Activity log" },
   ]],
   [/^\/settings$/, [
     { label: "Administration", to: "/settings" },
@@ -146,7 +144,7 @@ const RULES: [RegExp, Crumb[]][] = [
   ]],
   [/^\/forms$/, [
     { label: "Administration", to: "/forms" },
-    { label: "Forms" },
+    { label: "Form questions" },
   ]],
   [/^\/$/, [{ label: "Dashboard" }]],
 ];
@@ -186,9 +184,15 @@ export function pageOrientation(pathname: string, record = "") {
     const examCrumb = crumbs.find((crumb) => crumb.label === "Exam");
     if (examCrumb) examCrumb.to = `/scholarship/${scholarshipExam[1]}`;
   }
-  if (record && crumbs.length > 1) crumbs[crumbs.length - 1] = { label: record };
+  if (record) {
+    if (crumbs.length > 1) crumbs[crumbs.length - 1] = { label: record };
+    else crumbs.push({ label: record });
+  }
   return { title: crumbs[crumbs.length - 1].label, crumbs };
 }
+
+/** Section roots already show the same labels in the page title — skip the duplicate crumb row. */
+const PAGE_TITLE_COVERS_CRUMBS = new Set(["/settings", "/access", "/audit", "/forms", "/teachers"]);
 
 export function Breadcrumbs() {
   const { pathname } = useLocation();
@@ -196,6 +200,7 @@ export function Breadcrumbs() {
   const record = useRecordTitle();
   const { crumbs } = pageOrientation(pathname, record);
   const search = contextSearch(params).toString();
+  if (PAGE_TITLE_COVERS_CRUMBS.has(pathname)) return null;
   if (crumbs.length < 2) return null;
   return (
     <nav className="crumbs" aria-label="Breadcrumb">

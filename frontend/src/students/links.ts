@@ -69,13 +69,18 @@ export function recordedName(value: string | null | undefined) {
 }
 
 export function studentRecordHref(id: string, listPath: string, context: StudentFilters, edit = false) {
-  const next = new URLSearchParams();
+  const list = safeStudentList(listPath) || "/students";
+  const query = list.includes("?") ? list.slice(list.indexOf("?") + 1) : "";
+  const next = new URLSearchParams(query);
+  next.set("student", id);
   if (context.branch_id) next.set("branch_id", context.branch_id);
+  else next.delete("branch_id");
   if (context.course_id) next.set("course_id", context.course_id);
+  else next.delete("course_id");
   if (context.batch_id) next.set("batch_id", context.batch_id);
+  else next.delete("batch_id");
   if (edit) next.set("edit", "1");
-  const back = safeStudentList(listPath);
-  if (back) next.set("returnTo", back);
-  const query = next.toString();
-  return query ? `/students/${id}?${query}` : `/students/${id}`;
+  else next.delete("edit");
+  next.delete("returnTo");
+  return `/students?${next.toString()}`;
 }

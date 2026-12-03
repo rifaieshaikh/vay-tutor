@@ -1,12 +1,15 @@
-import { FormEvent, useEffect, useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { FormEvent, useEffect, useRef, useState } from "react";
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { ListToolbar, Pager } from "../academics/lists";
 import { ApiError, api, Session } from "../api";
 import { formatDisplayDate } from "../format";
 import { useUnsaved } from "../guard";
 import { notify } from "../notify";
 import { useRecordLabel } from "../orientation";
-import { confirmDiscard, StudentDialog } from "../ui";
+import { FilterActions, Icon, keepPlaceScope, Menu, RadioGroup, RegisterCard, RegisterCardGrid, requestDiscard, scopedNewHref, StudentDialog } from "../ui";
 import { AnswerFields, Question } from "./questions";
+import { useViewportPageSize } from "./viewportPage";
+import { RegisterPage } from "../layouts/PageShells";
 
 type CourseOption = { id: string; name: string };
 type Answer = { question_id: string; label?: string; value: string };
@@ -82,6 +85,14 @@ function followUpWhen(item: Enquiry) {
   return `${formatDisplayDate(item.next_on)} · ${timing}`;
 }
 
+function enquiryTone(item: Enquiry) {
+  if (item.status === "converted" || item.admission_id) return "enrolled";
+  if (item.status === "closed") return "closed";
+  if (item.follow_up_state === "overdue") return "overdue";
+  if (!item.next_on || item.follow_up_state === "today" || item.follow_up_state === "upcoming") return "needs";
+  return "open";
+}
+
 function sortToken(params: URLSearchParams) {
   if ((params.get("view") || "") === "needs" || params.get("sort") === "needs") return "needs";
   const sort = params.get("sort") || "created";
@@ -102,8 +113,12 @@ export function EnquiriesPage({ session }: { session: Session }) {
   const nextFrom = params.get("next_from") || "";
   const nextTo = params.get("next_to") || "";
   const query = params.get("q") || "";
+  const sort = params.get("sort") || "";
+  const direction = params.get("direction") || "";
   const page = Math.max(1, Number(params.get("page")) || 1);
   const canManage = session.actions.includes("student.manage");
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const pageSize = useViewportPageSize(viewportRef);
   const [items, setItems] = useState<Enquiry[]>([]);
   const [total, setTotal] = useState(0);
   const [pages, setPages] = useState(1);
@@ -111,11 +126,12 @@ export function EnquiriesPage({ session }: { session: Session }) {
   const [courses, setCourses] = useState<CourseOption[]>([]);
   const [adding, setAdding] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [filterDraft, setFilterDraft] = useState({ courseId, interest, stage, followUp, createdFrom, createdTo, nextFrom, nextTo, closure });
+  const [addOpen, setAddOpen] = useState(false);
+  const [filterDraft, setFilterDraft] = useState({ interest, stage, followUp, createdFrom, createdTo, nextFrom, nextTo, closure });
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
-  const filtered = Boolean(query || followUp || courseId || stage || interest || closure || createdFrom || createdTo || nextFrom || nextTo || (params.get("sort") && params.get("sort") !== "needs"));
+  const localFiltered = Boolean(query || followUp || stage || interest || closure || createdFrom || createdTo || nextFrom || nextTo || view || (sort && sort !== "needs"));
 
   useEffect(() => { setDraft(query); }, [query]);
   useEffect(() => {
@@ -140,11 +156,10 @@ export function EnquiriesPage({ session }: { session: Session }) {
     if (createdTo) search.set("created_to", createdTo);
     if (nextFrom) search.set("next_from", nextFrom);
     if (nextTo) search.set("next_to", nextTo);
-    const sort = params.get("sort") || "";
-    const direction = params.get("direction") || "";
     if (sort) search.set("sort", sort);
     if (direction) search.set("direction", direction);
     search.set("page", String(page));
+    search.set("page_size", String(pageSize));
     let cancelled = false;
     setLoading(true);
     api<{ items: Enquiry[]; total: number; pages: number }>(`/api/v1/enquiries?${search.toString()}`)
@@ -159,20 +174,12 @@ export function EnquiriesPage({ session }: { session: Session }) {
       .finally(() => { if (!cancelled) setLoading(false); });
     api<{ courses: CourseOption[] }>("/api/v1/catalog").then((catalog) => { if (!cancelled) setCourses(coursesOf(catalog)); }).catch(() => undefined);
     return () => { cancelled = true; };
-  }, [followUp, courseId, stage, interest, closure, createdFrom, createdTo, nextFrom, nextTo, query, page, revision, params]);
+  }, [followUp, courseId, stage, interest, closure, createdFrom, createdTo, nextFrom, nextTo, query, page, pageSize, revision, sort, direction]);
 
-  function applyView(name: "all" | "needs" | "converted") {
-    const next = new URLSearchParams();
-    if (name === "needs") {
-      next.set("view", "needs");
-      next.set("follow_up", "due");
-      next.set("sort", "needs");
-    } else if (name === "converted") {
-      next.set("view", "converted");
-      next.set("stage", "converted");
-    }
-    setParams(next);
-  }
+  useEffect(() => {
+    if (total === 0) return;
+    if (page > pages && pages >= 1) setParams(withParam(params, "page", String(pages)));
+  }, [page, pages, total, params, setParams]);
 
   function applySort(value: string) {
     const next = new URLSearchParams(params);
@@ -184,13 +191,13 @@ export function EnquiriesPage({ session }: { session: Session }) {
       next.set("sort", "needs");
       next.delete("direction");
     } else {
-      const [sort, direction] = value.split(":");
-      if (sort === "created" && direction === "desc") {
+      const [nextSort, nextDirection] = value.split(":");
+      if (nextSort === "created" && nextDirection === "desc") {
         next.delete("sort");
         next.delete("direction");
       } else {
-        next.set("sort", sort);
-        next.set("direction", direction);
+        next.set("sort", nextSort);
+        next.set("direction", nextDirection);
       }
     }
     setParams(next);
@@ -198,11 +205,12 @@ export function EnquiriesPage({ session }: { session: Session }) {
 
   function applyFilters(event: FormEvent) {
     event.preventDefault();
-    const next = new URLSearchParams(params);
-    next.delete("page");
-    next.delete("view");
+    const next = keepPlaceScope(params, new URLSearchParams());
+    if (query) next.set("q", query);
+    if (sort && sort !== "needs") next.set("sort", sort);
+    else if (filterDraft.followUp === "due") next.set("sort", "needs");
+    if (direction && sort !== "needs" && filterDraft.followUp !== "due") next.set("direction", direction);
     const write = (key: string, value: string) => { if (value) next.set(key, value); else next.delete(key); };
-    write("course_id", filterDraft.courseId);
     write("interest", filterDraft.interest);
     write("stage", filterDraft.stage);
     write("follow_up", filterDraft.followUp);
@@ -215,109 +223,154 @@ export function EnquiriesPage({ session }: { session: Session }) {
     setFiltersOpen(false);
   }
 
+  function openFilters() {
+    setFilterDraft({
+      interest,
+      stage: stage || (view === "converted" ? "converted" : ""),
+      followUp: followUp || (view === "needs" ? "due" : ""),
+      createdFrom,
+      createdTo,
+      nextFrom,
+      nextTo,
+      closure,
+    });
+    setFiltersOpen(true);
+    setAddOpen(false);
+  }
+
+  function clearLocalFilters() {
+    const next = keepPlaceScope(params, new URLSearchParams());
+    if (query) next.set("q", query);
+    setParams(next);
+  }
+
   const chips: { key: string; label: string }[] = [];
+  if (courseId) {
+    const courseName = courses.find((item) => item.id === courseId)?.name;
+    chips.push({ key: "course_id", label: courseName ? `Course: ${courseName}` : "Selected course" });
+  }
   if (followUp) chips.push({ key: "follow_up", label: followUp === "due" ? "Needs follow-up" : followUp === "admitted" ? "Converted" : followUp[0].toUpperCase() + followUp.slice(1) });
-  if (courseId) chips.push({ key: "course_id", label: courses.find((item) => item.id === courseId)?.name || "Course" });
   if (stage) chips.push({ key: "stage", label: stage[0].toUpperCase() + stage.slice(1) });
   if (interest) chips.push({ key: "interest", label: interest });
   if (closure) chips.push({ key: "closure_reason", label: closure });
   if (createdFrom || createdTo) chips.push({ key: "created", label: `Created ${createdFrom || "…"} to ${createdTo || "…"}` });
   if (nextFrom || nextTo) chips.push({ key: "next", label: `Next follow-up ${nextFrom || "…"} to ${nextTo || "…"}` });
   if (query) chips.push({ key: "q", label: query });
-  const start = total === 0 ? 0 : (page - 1) * 20 + 1;
-  const end = Math.min(page * 20, total);
+  const start = total === 0 ? 0 : (page - 1) * pageSize + 1;
+  const end = Math.min(page * pageSize, total);
+  const importHref = scopedNewHref("/students/enquiries/import", params);
+  const openEnquiryId = params.get("enquiry") || "";
+
+  function enquiryHref(id: string) {
+    const next = new URLSearchParams(params);
+    next.set("enquiry", id);
+    return `/students/enquiries?${next.toString()}`;
+  }
+
+  function closeEnquiry() {
+    const next = new URLSearchParams(params);
+    next.delete("enquiry");
+    setParams(next);
+    setRevision((value) => value + 1);
+  }
+
+  const enquirySortOptions = [
+    ...(view === "needs" || sortToken(params) === "needs" ? [["needs", "Needs follow-up order"] as const] : []),
+    ...SORTS.map((item) => [item.value, item.label] as const),
+  ];
 
   return (
-    <section className="panel wide">
-      <div className="page-title">
-        <div>
-          <p className="eyebrow">Admissions</p>
-          <h1>Enquiries</h1>
-        </div>
-        {canManage ? (
-          <div className="actions">
-            <Link className="button secondary" to="/students/enquiries/import?new=1">Import</Link>
-            <button type="button" onClick={() => setAdding(true)}>Add enquiry</button>
-          </div>
+    <RegisterPage>
+      <ListToolbar
+        title="Enquiries"
+        searchLabel="Search enquiries"
+        placeholder="Search name, contact, or reference"
+        query={draft}
+        onQuery={setDraft}
+        onSearch={() => { const next = withParam(params, "q", draft.trim()); next.delete("view"); setParams(next); }}
+        sort={sortToken(params)}
+        sortOptions={enquirySortOptions}
+        onSort={applySort}
+        onOpenFilters={openFilters}
+        actions={canManage ? (
+          <Menu
+            open={addOpen}
+            onOpenChange={setAddOpen}
+            label="Actions"
+            variant="actions"
+            align="end"
+            actions
+          >
+            <button type="button" role="menuitem" onClick={() => { setAddOpen(false); setAdding(true); }}>
+              <Icon name="add" />
+              <span className="register-bar-action-copy">
+                <strong>New enquiry</strong>
+                <span>Capture one lead</span>
+              </span>
+            </button>
+            <Link role="menuitem" to={importHref} onClick={() => setAddOpen(false)}>
+              <Icon name="import" />
+              <span className="register-bar-action-copy">
+                <strong>Import enquiries</strong>
+                <span>Upload a spreadsheet</span>
+              </span>
+            </Link>
+          </Menu>
         ) : null}
-      </div>
-      <div className="preset-row" role="group" aria-label="Views">
-        <button type="button" className="secondary" aria-pressed={view === "" && !filtered} onClick={() => applyView("all")}>All enquiries</button>
-        <button type="button" className="secondary" aria-pressed={view === "needs"} onClick={() => applyView("needs")}>Needs follow-up</button>
-        <button type="button" className="secondary" aria-pressed={view === "converted"} onClick={() => applyView("converted")}>Converted</button>
-      </div>
-      <form className="toolbar" onSubmit={(event) => { event.preventDefault(); const next = withParam(params, "q", draft.trim()); next.delete("view"); setParams(next); }}>
-        <label>Search
-          <input value={draft} aria-label="Search enquiries" placeholder="Name, contact, email, or reference" onChange={(event) => setDraft(event.target.value)} />
-        </label>
-        <label>Sort
-          <select aria-label="Sort" value={sortToken(params)} onChange={(event) => applySort(event.target.value)}>
-            {view === "needs" ? <option value="needs">Needs follow-up order</option> : null}
-            {SORTS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-          </select>
-        </label>
-        <button type="button" className="secondary" onClick={() => { setFilterDraft({ courseId, interest, stage, followUp, createdFrom, createdTo, nextFrom, nextTo, closure }); setFiltersOpen(true); }}>Filters</button>
-      </form>
-      <p className="filter-row">
-        <span role="status">{loading ? "Loading enquiries…" : error ? "Enquiries could not be loaded." : `${start}–${end} of ${total}`}</span>
-        {chips.map((chip) => (
-          <button key={chip.key} type="button" className="chip-button" onClick={() => {
-            const next = new URLSearchParams(params);
-            next.delete("view");
-            next.delete("page");
-            if (chip.key === "created") { next.delete("created_from"); next.delete("created_to"); }
-            else if (chip.key === "next") { next.delete("next_from"); next.delete("next_to"); }
-            else next.delete(chip.key);
-            setParams(next);
-          }}>{chip.label}</button>
-        ))}
-        {filtered || view ? <button type="button" className="quiet" onClick={() => setParams(new URLSearchParams())}>Clear filters</button> : null}
-      </p>
+        summary={loading || error ? (loading ? "Loading enquiries…" : "Enquiries could not be loaded.") : undefined}
+        chips={chips}
+        onRemove={(key) => {
+          const next = new URLSearchParams(params);
+          next.delete("view");
+          next.delete("page");
+          if (key === "created") { next.delete("created_from"); next.delete("created_to"); }
+          else if (key === "next") { next.delete("next_from"); next.delete("next_to"); }
+          else if (key === "course_id") { next.delete("course_id"); next.delete("batch_id"); }
+          else if (key === "q") setDraft("");
+          else next.delete(key);
+          if (key === "q") next.delete("q");
+          setParams(next);
+        }}
+        onClear={clearLocalFilters}
+        filtered={localFiltered}
+      />
       {error ? <p className="error" role="alert">{error}</p> : null}
       {error ? <button type="button" className="secondary" onClick={() => setRevision((value) => value + 1)}>Retry</button> : null}
-      {!error && items.length === 0 && !loading ? <p>{filtered || view === "needs" || view === "converted" ? "No enquiries match." : "No enquiries yet."}</p> : null}
-      {items.length > 0 ? (
-        <div className="table-wrap">
-          <table className="people-table">
-            <caption className="sr-only">Enquiries</caption>
-            <thead>
-              <tr><th>Name</th><th>Course</th><th>Interest</th><th>Next follow-up</th><th>Stage</th></tr>
-            </thead>
-            <tbody>
-              {items.map((item) => (
-                <tr key={item.id}>
-                  <td>
-                    <div className="person-cell">
-                      <Link to={`/students/enquiries/${item.id}`}>{item.name}</Link>
-                      <span className="meta">{item.whatsapp || item.email || "No contact"}</span>
-                    </div>
-                  </td>
-                  <td>{item.course_name || "Not recorded"}</td>
-                  <td>{item.interest || "Not recorded"}</td>
-                  <td>{followUpWhen(item)}</td>
-                  <td>{item.status === "converted" && item.admission_id ? <Link to={`/students/admissions/${item.admission_id}`}>Converted</Link> : (item.stage || "Open")}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : null}
+      {!error && items.length === 0 && !loading ? <p>{localFiltered || courseId ? "No enquiries match." : "No enquiries yet."}</p> : null}
+      <RegisterCardGrid viewportRef={viewportRef} empty={items.length === 0}>
+        {items.map((item) => {
+          const converted = Boolean(item.status === "converted" && item.admission_id);
+          const closed = item.status === "closed";
+          const open = !converted && !closed;
+          const statusLabel = converted ? "Converted" : closed ? "Closed" : (item.stage || "Open");
+          return (
+            <li key={item.id}>
+              <RegisterCard
+                to={enquiryHref(item.id)}
+                tone={enquiryTone(item)}
+                status={statusLabel}
+                title={item.name}
+                line={item.course_name || "Course not recorded"}
+                meta={item.whatsapp || item.email || "No contact"}
+                footer={open ? `Follow-up · ${followUpWhen(item)}` : undefined}
+              />
+            </li>
+          );
+        })}
+      </RegisterCardGrid>
       {total > 0 ? (
-        <p className="actions">
-          <button type="button" className="secondary" disabled={page <= 1} onClick={() => setParams(withParam(params, "page", String(page - 1)))}>Previous</button>
-          <span>Page {page} of {pages}</span>
-          <button type="button" className="secondary" disabled={page >= pages} onClick={() => setParams(withParam(params, "page", String(page + 1)))}>Next</button>
-        </p>
+        <Pager
+          from={start}
+          to={end}
+          total={total}
+          page={page}
+          pages={pages}
+          onPage={(nextPage) => setParams(withParam(params, "page", nextPage <= 1 ? "" : String(nextPage)))}
+        />
       ) : null}
       {filtersOpen ? (
         <StudentDialog title="Filters" onClose={() => setFiltersOpen(false)}>
           <form className="form-grid" onSubmit={applyFilters}>
-            <label>Course
-              <select aria-label="Course" value={filterDraft.courseId} onChange={(event) => setFilterDraft({ ...filterDraft, courseId: event.target.value })}>
-                <option value="">Any course</option>
-                {courses.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-              </select>
-            </label>
             <label>Interest
               <select aria-label="Interest" value={filterDraft.interest} onChange={(event) => setFilterDraft({ ...filterDraft, interest: event.target.value })}>
                 <option value="">Any</option>
@@ -332,7 +385,7 @@ export function EnquiriesPage({ session }: { session: Session }) {
                 <option value="closed">Closed</option>
               </select>
             </label>
-            <label>Follow-up
+            <label className="span-2">Follow-up
               <select aria-label="Follow-up" value={filterDraft.followUp} onChange={(event) => setFilterDraft({ ...filterDraft, followUp: event.target.value })}>
                 <option value="">Any</option>
                 <option value="due">Needs follow-up</option>
@@ -361,26 +414,71 @@ export function EnquiriesPage({ session }: { session: Session }) {
                 {CLOSURE_REASONS.map((item) => <option key={item}>{item}</option>)}
               </select>
             </label>
-            <div className="dialog-actions span-2">
-              <button type="button" className="quiet" onClick={() => setFilterDraft({ courseId: "", interest: "", stage: "", followUp: "", createdFrom: "", createdTo: "", nextFrom: "", nextTo: "", closure: "" })}>Reset</button>
-              <button type="button" className="secondary" onClick={() => setFiltersOpen(false)}>Cancel</button>
-              <button type="submit">Apply</button>
-            </div>
+            <FilterActions onReset={() => setFilterDraft({ interest: "", stage: "", followUp: "", createdFrom: "", createdTo: "", nextFrom: "", nextTo: "", closure: "" })} onClose={() => setFiltersOpen(false)} />
           </form>
         </StudentDialog>
       ) : null}
-      {adding ? <CaptureDialog courses={courses} onClose={() => setAdding(false)} onSaved={() => { setAdding(false); setRevision((value) => value + 1); }} /> : null}
-    </section>
+      {adding ? (
+        <CaptureDialog
+          courses={courses}
+          defaultCourseId={courseId}
+          onClose={() => setAdding(false)}
+          onSaved={(savedCourseId, savedId) => {
+            setAdding(false);
+            // Align Working in / list filters so the new enquiry is not hidden by course or search scope.
+            const next = keepPlaceScope(params, new URLSearchParams());
+            if (savedCourseId) next.set("course_id", savedCourseId);
+            else next.delete("course_id");
+            if (savedCourseId !== courseId) next.delete("batch_id");
+            if (savedId) next.set("enquiry", savedId);
+            setDraft("");
+            setParams(next);
+            setRevision((value) => value + 1);
+          }}
+        />
+      ) : null}
+      {openEnquiryId ? (
+        <EnquiryDetailDialog
+          enquiryId={openEnquiryId}
+          session={session}
+          onClose={closeEnquiry}
+        />
+      ) : null}
+    </RegisterPage>
   );
 }
 
-export function EnquiryPage({ session }: { session: Session }) {
+function recordedOrDash(value: string | null | undefined) {
+  if (!value) return <dd className="is-empty">—</dd>;
+  return <dd>{value}</dd>;
+}
+
+/** Deep links land on the list with the detail popup open. */
+export function EnquiryPage() {
   const { enquiryId = "" } = useParams();
+  const [params] = useSearchParams();
+  const next = new URLSearchParams(params);
+  next.delete("returnTo");
+  if (enquiryId) next.set("enquiry", enquiryId);
+  const search = next.toString();
+  return <Navigate to={search ? `/students/enquiries?${search}` : "/students/enquiries"} replace />;
+}
+
+function EnquiryDetailDialog({
+  enquiryId,
+  session,
+  onClose,
+}: {
+  enquiryId: string;
+  session: Session;
+  onClose: () => void;
+}) {
   const navigate = useNavigate();
   const canManage = session.actions.includes("student.manage");
   const [enquiry, setEnquiry] = useState<Enquiry | null>(null);
   const [courses, setCourses] = useState<CourseOption[]>([]);
   const [editing, setEditing] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [admitting, setAdmitting] = useState(false);
@@ -392,11 +490,16 @@ export function EnquiryPage({ session }: { session: Session }) {
     setLoading(true);
     api<Enquiry>(`/api/v1/enquiries/${enquiryId}`)
       .then((result) => { setEnquiry(result); setError(""); })
-      .catch((reason: Error) => setError(reason.message))
+      .catch((reason: Error) => { setEnquiry(null); setError(reason.message); })
       .finally(() => setLoading(false));
   }
 
   useEffect(() => {
+    setEnquiry(null);
+    setEditing(false);
+    setFollowing(false);
+    setClosing(false);
+    setActionsOpen(false);
     load();
     api<{ courses: CourseOption[] }>("/api/v1/catalog").then((catalog) => setCourses(coursesOf(catalog))).catch(() => undefined);
   }, [enquiryId]);
@@ -408,98 +511,177 @@ export function EnquiryPage({ session }: { session: Session }) {
     try {
       const result = await api<{ id: string }>(`/api/v1/enquiries/${enquiryId}/convert`, { method: "POST" });
       notify("Created the admission.");
-      navigate(`/students/admissions/${result.id}`);
+      onClose();
+      navigate(`/students/admissions?admission=${result.id}`);
     } catch (reason) {
       setAdmitting(false);
       setError(reason instanceof Error ? reason.message : "The enquiry was not admitted.");
     }
   }
 
-  if (!enquiry && loading) return <section className="panel"><p>Loading enquiry…</p></section>;
-  if (!enquiry) {
-    return (
-      <section className="panel">
-        <p className="error" role="alert">{error || "That enquiry was not found."}</p>
-        <button type="button" className="secondary" onClick={load}>Retry</button>
-      </section>
-    );
-  }
-  const open = enquiry.status !== "converted" && enquiry.status !== "closed" && !enquiry.admission_id;
+  const title = enquiry?.name || (loading ? "Enquiry" : "Enquiry not found");
+  const open = Boolean(enquiry && enquiry.status !== "converted" && enquiry.status !== "closed" && !enquiry.admission_id);
   const missing: string[] = [];
-  if (!enquiry.whatsapp) missing.push("a WhatsApp number");
-  if (!enquiry.course_id) missing.push("an interested course");
+  if (enquiry && !enquiry.whatsapp) missing.push("a WhatsApp number");
+  if (enquiry && !enquiry.course_id) missing.push("an interested course");
+  const hasNotes = Boolean(enquiry && (enquiry.references || enquiry.details || (enquiry.answers || []).length));
+  const showActions = Boolean(enquiry) && (canManage || Boolean(enquiry?.admission_id));
+  const statusLine = enquiry
+    ? (enquiry.status === "closed" || enquiry.status === "converted"
+      ? (enquiry.stage || followUpWhen(enquiry))
+      : `${enquiry.stage || "Open"} · ${followUpWhen(enquiry)}`)
+    : "";
+
   return (
-    <section className="panel wide">
-      <div className="title-row">
-        <div>
-          <p className="eyebrow">{enquiry.reference || "Enquiry"}</p>
-          <h1>{enquiry.name}</h1>
-          <p className="meta">{enquiry.status === "closed" || enquiry.status === "converted" ? (enquiry.stage || followUpWhen(enquiry)) : `${enquiry.stage || "Open"} · ${followUpWhen(enquiry)}`}</p>
-          <p className="meta">{enquiry.whatsapp || "No contact"}{enquiry.email ? ` · ${enquiry.email}` : ""} · {enquiry.course_name || "Course not recorded"}</p>
-        </div>
-        <div className="actions">
-          {canManage && open ? <button type="button" onClick={() => setFollowing(true)}>Add follow-up</button> : null}
-          {canManage && enquiry.status !== "converted" ? <button type="button" className="secondary" onClick={() => setEditing(true)}>Edit</button> : null}
-          {enquiry.admission_id ? <Link className="button" to={`/students/admissions/${enquiry.admission_id}`}>Open admission</Link> : canManage ? (
-            <button type="button" disabled={admitting || missing.length > 0} onClick={() => void convert()}>{admitting ? "Creating…" : "Create admission"}</button>
-          ) : null}
-          {canManage && open ? <button type="button" className="quiet" onClick={() => setClosing(true)}>Close enquiry</button> : null}
-        </div>
+    <StudentDialog title={title} onClose={onClose}>
+      <div className="enquiry-detail-dialog">
+        {enquiry ? (
+          <p className="meta enquiry-detail-lead">
+            {enquiry.reference || "Enquiry"}
+            {statusLine ? ` · ${statusLine}` : ""}
+            {enquiry.course_name ? ` · ${enquiry.course_name}` : ""}
+          </p>
+        ) : null}
+        {showActions ? (
+          <div className="enquiry-detail-toolbar">
+            <Menu
+              open={actionsOpen}
+              onOpenChange={setActionsOpen}
+              label="Actions"
+              variant="actions"
+              align="end"
+              actions
+            >
+              {canManage && open ? (
+                <button type="button" role="menuitem" onClick={() => { setActionsOpen(false); setFollowing(true); }}>
+                  <Icon name="add" />
+                  <span className="register-bar-action-copy">
+                    <strong>Add follow-up</strong>
+                    <span>Record contact or schedule next</span>
+                  </span>
+                </button>
+              ) : null}
+              {canManage && open && enquiry && !enquiry.admission_id ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={admitting || missing.length > 0}
+                  onClick={() => { setActionsOpen(false); void convert(); }}
+                >
+                  <Icon name="add" />
+                  <span className="register-bar-action-copy">
+                    <strong>{admitting ? "Creating…" : "Create admission"}</strong>
+                    <span>{missing.length ? `Needs ${missing.join(" and ")}` : "Start an application"}</span>
+                  </span>
+                </button>
+              ) : null}
+              {enquiry?.admission_id ? (
+                <Link role="menuitem" to={`/students/admissions?admission=${enquiry.admission_id}`} onClick={() => { setActionsOpen(false); onClose(); }}>
+                  <Icon name="view" />
+                  <span className="register-bar-action-copy">
+                    <strong>Open admission</strong>
+                    <span>Go to the linked application</span>
+                  </span>
+                </Link>
+              ) : null}
+              {canManage && enquiry && enquiry.status !== "converted" ? (
+                <button type="button" role="menuitem" onClick={() => { setActionsOpen(false); setEditing(true); }}>
+                  <Icon name="edit" />
+                  <span className="register-bar-action-copy">
+                    <strong>Edit enquiry</strong>
+                    <span>Update contact and interest</span>
+                  </span>
+                </button>
+              ) : null}
+              {canManage && open ? (
+                <button type="button" role="menuitem" onClick={() => { setActionsOpen(false); setClosing(true); }}>
+                  <Icon name="clear" />
+                  <span className="register-bar-action-copy">
+                    <strong>Close enquiry</strong>
+                    <span>Keep history, cancel follow-up</span>
+                  </span>
+                </button>
+              ) : null}
+            </Menu>
+          </div>
+        ) : null}
+        {loading ? <p role="status">Loading enquiry…</p> : null}
+        {error ? <p className="error" role="alert">{error}</p> : null}
+        {!loading && !enquiry ? <p>This enquiry does not exist or is no longer available.</p> : null}
+        {enquiry?.status === "converted" ? <p className="meta">Converted — history stays here; new follow-ups go on the admission.</p> : null}
+        {enquiry?.status === "closed" ? (
+          <p className="meta">
+            Closed{enquiry.closure_reason ? `: ${enquiry.closure_reason}` : ""}
+            {enquiry.closure_note ? `. ${enquiry.closure_note.replace(/\.+$/, "")}` : ""}.
+            Reopening does not restore the old follow-up.
+          </p>
+        ) : null}
+        {canManage && enquiry?.status === "closed" ? <ReopenButton enquiryId={enquiry.id} onDone={load} /> : null}
+        {missing.length > 0 && canManage && open ? <p className="meta">Add {missing.join(" and ")} before creating an admission.</p> : null}
+        {enquiry && editing ? (
+          <EditForm enquiry={enquiry} courses={courses} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); load(); }} />
+        ) : null}
+        {enquiry ? (
+          <div className="enquiry-record-body">
+            <dl className="facts">
+              <div><dt>WhatsApp</dt>{recordedOrDash(enquiry.whatsapp)}</div>
+              <div><dt>Email</dt>{recordedOrDash(enquiry.email)}</div>
+              <div><dt>Course</dt>{recordedOrDash(enquiry.course_name)}</div>
+              <div><dt>Interest</dt>{recordedOrDash(enquiry.interest)}</div>
+              <div className="span-2"><dt>Present institution</dt>{recordedOrDash(enquiry.present_institution)}</div>
+            </dl>
+            {hasNotes ? (
+              <details className="optional-details" open={Boolean(enquiry.references || enquiry.details)}>
+                <summary>Notes and answers</summary>
+                <div className="optional-details-body">
+                  <dl className="facts">
+                    <div className="span-2"><dt>References</dt>{recordedOrDash(enquiry.references)}</div>
+                    <div className="span-2"><dt>Other details</dt>{recordedOrDash(enquiry.details)}</div>
+                    {(enquiry.answers || []).map((item) => (
+                      <div key={item.question_id} className="span-2"><dt>{item.label || "Question"}</dt>{recordedOrDash(item.value)}</div>
+                    ))}
+                  </dl>
+                </div>
+              </details>
+            ) : null}
+            <section className="enquiry-activity" aria-labelledby="enquiry-activity">
+              <h2 id="enquiry-activity">
+                Activity
+                {(enquiry.activity || []).length ? (
+                  <span className="meta">{(enquiry.activity || []).length}</span>
+                ) : null}
+              </h2>
+              {(enquiry.activity || []).length === 0 ? <p className="meta">No activity yet.</p> : (
+                <ol className="activity-feed">
+                  {[...(enquiry.activity || [])]
+                    .sort((left, right) => {
+                      const byDate = (right.at || "").slice(0, 10).localeCompare((left.at || "").slice(0, 10));
+                      return byDate || (right.id || "").localeCompare(left.id || "");
+                    })
+                    .map((item) => (
+                    <li key={item.id} data-kind={item.kind || "activity"}>
+                      <span className="activity-feed-mark" aria-hidden="true" />
+                      <div className="activity-feed-body">
+                        <div className="activity-feed-head">
+                          <span className="meta activity-feed-when">
+                            {formatDisplayDate(item.at)}
+                            {item.actor ? ` · ${item.actor}` : ""}
+                          </span>
+                          <strong>{activityLabel(item.kind)}</strong>
+                        </div>
+                        {item.note ? <p className="activity-feed-note">{item.note}</p> : null}
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </section>
+          </div>
+        ) : null}
+        {following && enquiry ? <FollowDialog enquiry={enquiry} onClose={() => setFollowing(false)} onSaved={load} /> : null}
+        {closing && enquiry ? <CloseDialog enquiryId={enquiry.id} onClose={() => setClosing(false)} onSaved={load} /> : null}
       </div>
-      {error ? <p className="error" role="alert">{error}</p> : null}
-      {enquiry.status === "converted" ? <p>This enquiry was converted. Its history stays here, and new follow-ups are recorded on the admission.</p> : null}
-      {enquiry.status === "closed" ? (
-        <p>Closed{enquiry.closure_reason ? `: ${enquiry.closure_reason}` : ""}{enquiry.closure_note ? `. ${enquiry.closure_note.replace(/\.+$/, "")}` : ""}. Reopening does not restore the old follow-up.</p>
-      ) : null}
-      {canManage && enquiry.status === "closed" ? <ReopenButton enquiryId={enquiry.id} onDone={load} /> : null}
-      {missing.length > 0 && canManage && open ? <p>Add {missing.join(" and ")} before creating an admission.</p> : null}
-      {editing ? (
-        <EditForm enquiry={enquiry} courses={courses} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); load(); }} />
-      ) : (
-        <>
-          <h2>Contact</h2>
-          <dl className="facts">
-            <div><dt>WhatsApp</dt><dd className={enquiry.whatsapp ? undefined : "is-empty"}>{enquiry.whatsapp || "Not recorded"}</dd></div>
-            <div><dt>Email</dt><dd className={enquiry.email ? undefined : "is-empty"}>{enquiry.email || "Not recorded"}</dd></div>
-            <div className="span-2"><dt>Present institution</dt><dd className={enquiry.present_institution ? undefined : "is-empty"}>{enquiry.present_institution || "Not recorded"}</dd></div>
-          </dl>
-          <h2>Interest</h2>
-          <dl className="facts">
-            <div><dt>Course</dt><dd className={enquiry.course_name ? undefined : "is-empty"}>{enquiry.course_name || "Not recorded"}</dd></div>
-            <div><dt>Level of interest</dt><dd className={enquiry.interest ? undefined : "is-empty"}>{enquiry.interest || "Not recorded"}</dd></div>
-          </dl>
-          <h2>Referral and notes</h2>
-          <dl className="facts">
-            <div className="span-2"><dt>References</dt><dd className={enquiry.references ? undefined : "is-empty"}>{enquiry.references || "Not recorded"}</dd></div>
-            <div className="span-2"><dt>Other details</dt><dd className={enquiry.details ? undefined : "is-empty"}>{enquiry.details || "Not recorded"}</dd></div>
-          </dl>
-          {(enquiry.answers || []).length ? (
-            <>
-              <h2>Additional answers</h2>
-              <dl className="facts">
-                {(enquiry.answers || []).map((item) => (
-                  <div key={item.question_id} className="span-2"><dt>{item.label || "Question"}</dt><dd className={item.value ? undefined : "is-empty"}>{item.value || "Not recorded"}</dd></div>
-                ))}
-              </dl>
-            </>
-          ) : null}
-          <h2>Activity</h2>
-          {(enquiry.activity || []).length === 0 ? <p>No activity yet.</p> : (
-            <ol className="timeline">
-              {(enquiry.activity || []).map((item) => (
-                <li key={item.id}>
-                  <strong>{activityLabel(item.kind)}</strong>
-                  <div className="meta">{formatDisplayDate(item.at)}{item.actor ? ` · ${item.actor}` : ""}</div>
-                  <p>{item.note}</p>
-                </li>
-              ))}
-            </ol>
-          )}
-        </>
-      )}
-      {following ? <FollowDialog enquiry={enquiry} onClose={() => setFollowing(false)} onSaved={load} /> : null}
-      {closing ? <CloseDialog enquiryId={enquiry.id} onClose={() => setClosing(false)} onSaved={load} /> : null}
-    </section>
+    </StudentDialog>
   );
 }
 
@@ -513,11 +695,21 @@ function activityLabel(kind: string) {
   return kind || "Activity";
 }
 
-function CaptureDialog({ courses, onClose, onSaved }: { courses: CourseOption[]; onClose: () => void; onSaved: () => void }) {
+function CaptureDialog({
+  courses,
+  defaultCourseId = "",
+  onClose,
+  onSaved,
+}: {
+  courses: CourseOption[];
+  defaultCourseId?: string;
+  onClose: () => void;
+  onSaved: (courseId: string, enquiryId: string) => void;
+}) {
   const [name, setName] = useState("");
   const [whatsapp, setWhatsapp] = useState("");
   const [email, setEmail] = useState("");
-  const [courseId, setCourseId] = useState("");
+  const [courseId, setCourseId] = useState(() => (defaultCourseId && courses.some((item) => item.id === defaultCourseId) ? defaultCourseId : ""));
   const [interest, setInterest] = useState("");
   const [choice, setChoice] = useState("");
   const [episode, setEpisode] = useState("");
@@ -525,8 +717,12 @@ function CaptureDialog({ courses, onClose, onSaved }: { courses: CourseOption[];
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [key] = useState(() => crypto.randomUUID());
-  const dirty = Boolean(name || whatsapp || email || courseId || interest || episode);
+  const dirty = Boolean(name || whatsapp || email || courseId !== (defaultCourseId && courses.some((item) => item.id === defaultCourseId) ? defaultCourseId : "") || interest || episode);
   useUnsaved(dirty && !saving);
+  useEffect(() => {
+    if (!defaultCourseId || courseId) return;
+    if (courses.some((item) => item.id === defaultCourseId)) setCourseId(defaultCourseId);
+  }, [courses, defaultCourseId, courseId]);
   useEffect(() => {
     const needle = name.trim();
     if (needle.length < 2) { setMatches([]); return; }
@@ -557,8 +753,8 @@ function CaptureDialog({ courses, onClose, onSaved }: { courses: CourseOption[];
           episode_note: episode,
         }),
       });
-      notify(`Added ${name}.`, "success", { label: "Open enquiry", to: `/students/enquiries/${saved.id}` });
-      onSaved();
+      notify(`Added ${name}.`, "success", { label: "Open enquiry", to: `/students/enquiries?enquiry=${saved.id}` });
+      onSaved(courseId, saved.id);
     } catch (reason) {
       setError(reason instanceof ApiError ? reason.message : "The enquiry was not saved.");
       setSaving(false);
@@ -605,7 +801,7 @@ function CaptureDialog({ courses, onClose, onSaved }: { courses: CourseOption[];
         </label>
         {error ? <p className="error span-2" role="alert">{error}</p> : null}
         <div className="dialog-actions span-2">
-          <button type="button" className="quiet" onClick={() => { if (confirmDiscard(dirty && !saving)) onClose(); }}>Cancel</button>
+          <button type="button" className="quiet" onClick={() => { void requestDiscard(dirty && !saving).then((ok) => { if (ok) onClose(); }); }}>Cancel</button>
           <button type="submit" disabled={saving || !name.trim() || (matches.length > 0 && !choice)}>{saving ? "Saving…" : "Save"}</button>
         </div>
       </form>
@@ -660,45 +856,49 @@ function EditForm({ enquiry, courses, onClose, onSaved }: { enquiry: Enquiry; co
   }
 
   return (
-    <form className="form-grid" onSubmit={save}>
-      {(enquiry.related_count || 0) > 1 ? <p className="span-2">Name, contact, email, and institution are shared with {(enquiry.related_count || 1) - 1} other enquir{(enquiry.related_count || 1) - 1 === 1 ? "y" : "ies"} for this person. Course, interest, and follow-ups stay on this enquiry.</p> : null}
-      <label className="span-2">Name
-        <input value={name} required onChange={(event) => setName(event.target.value)} />
-      </label>
-      <label>WhatsApp number
-        <input value={whatsapp} onChange={(event) => setWhatsapp(event.target.value)} />
-      </label>
-      <label>Email
-        <input value={email} onChange={(event) => setEmail(event.target.value)} />
-      </label>
-      <label className="span-2">Present institution
-        <input value={institution} onChange={(event) => setInstitution(event.target.value)} />
-      </label>
-      <label>Interested course
-        <select value={courseId} onChange={(event) => setCourseId(event.target.value)}>
-          <option value="">Not recorded</option>
-          {courses.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select>
-      </label>
-      <label>Level of interest
-        <select value={interest} onChange={(event) => setInterest(event.target.value)}>
-          <option value="">Not recorded</option>
-          {INTERESTS.map((item) => <option key={item}>{item}</option>)}
-        </select>
-      </label>
-      <label className="span-2">References
-        <textarea rows={2} value={references} onChange={(event) => setReferences(event.target.value)} />
-      </label>
-      <label className="span-2">Other details
-        <textarea rows={3} value={details} onChange={(event) => setDetails(event.target.value)} />
-      </label>
-      <AnswerFields questions={questions} answers={answers} onChange={(id, value) => setAnswers({ ...answers, [id]: value })} requiredNote="required to admit" />
-      {error ? <p className="error span-2" role="alert">{error}</p> : null}
-      <div className="dialog-actions span-2">
-        <button type="button" className="quiet" onClick={() => { if (confirmDiscard(dirty)) onClose(); }}>Cancel</button>
-        <button type="submit" disabled={saving || !name.trim()}>{saving ? "Saving…" : "Save"}</button>
+    <StudentDialog title="Edit enquiry" dirty={dirty} onClose={onClose}>
+      <div className="enquiry-edit-dialog">
+        <form className="form-grid" onSubmit={save}>
+          {(enquiry.related_count || 0) > 1 ? <p className="span-2">Name, contact, email, and institution are shared with {(enquiry.related_count || 1) - 1} other enquir{(enquiry.related_count || 1) - 1 === 1 ? "y" : "ies"} for this person. Course, interest, and follow-ups stay on this enquiry.</p> : null}
+          <label className="span-2">Name
+            <input value={name} required onChange={(event) => setName(event.target.value)} />
+          </label>
+          <label>WhatsApp number
+            <input value={whatsapp} onChange={(event) => setWhatsapp(event.target.value)} />
+          </label>
+          <label>Email
+            <input value={email} onChange={(event) => setEmail(event.target.value)} />
+          </label>
+          <label className="span-2">Present institution
+            <input value={institution} onChange={(event) => setInstitution(event.target.value)} />
+          </label>
+          <label>Interested course
+            <select value={courseId} onChange={(event) => setCourseId(event.target.value)}>
+              <option value="">Not recorded</option>
+              {courses.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </label>
+          <label>Level of interest
+            <select value={interest} onChange={(event) => setInterest(event.target.value)}>
+              <option value="">Not recorded</option>
+              {INTERESTS.map((item) => <option key={item}>{item}</option>)}
+            </select>
+          </label>
+          <label className="span-2">References
+            <textarea rows={2} value={references} onChange={(event) => setReferences(event.target.value)} />
+          </label>
+          <label className="span-2">Other details
+            <textarea rows={3} value={details} onChange={(event) => setDetails(event.target.value)} />
+          </label>
+          <AnswerFields questions={questions} answers={answers} onChange={(id, value) => setAnswers({ ...answers, [id]: value })} requiredNote="required to admit" />
+          {error ? <p className="error span-2" role="alert">{error}</p> : null}
+          <div className="dialog-actions span-2">
+            <button type="button" className="quiet" onClick={() => { void requestDiscard(dirty).then((ok) => { if (ok) onClose(); }); }}>Cancel</button>
+            <button type="submit" disabled={saving || !name.trim()}>{saving ? "Saving…" : "Save"}</button>
+          </div>
+        </form>
       </div>
-    </form>
+    </StudentDialog>
   );
 }
 
@@ -712,8 +912,21 @@ function FollowDialog({ enquiry, onClose, onSaved }: { enquiry: Enquiry; onClose
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [key] = useState(() => crypto.randomUUID());
-  const dirty = Boolean(note || interest || nextOn || (mode === "record" && at !== today));
+  const dirty = Boolean(note || interest || nextOn || (mode === "record" && at !== today) || (mode === "schedule" && nextOn));
   useUnsaved(dirty && !saving);
+
+  function chooseMode(next: string) {
+    const value = next === "schedule" ? "schedule" : "record";
+    setMode(value);
+    setError("");
+    if (value === "schedule") {
+      setAt(today);
+      setInterest("");
+      if (!nextOn) setNextOn(today);
+    } else if (nextOn === today) {
+      setNextOn("");
+    }
+  }
 
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -740,40 +953,52 @@ function FollowDialog({ enquiry, onClose, onSaved }: { enquiry: Enquiry; onClose
 
   return (
     <StudentDialog title="Add follow-up" dirty={dirty && !saving} onClose={onClose}>
-      <form className="form-grid" onSubmit={save}>
-        <fieldset className="span-2">
-          <legend>What are you doing?</legend>
-          <label><input type="radio" name="mode" checked={mode === "record"} onChange={() => setMode("record")} /> Record contact already made</label>
-          <label><input type="radio" name="mode" checked={mode === "schedule"} onChange={() => setMode("schedule")} /> Schedule a future follow-up</label>
-        </fieldset>
+      <form className="form-grid follow-dialog" onSubmit={save}>
+        <div className="span-2">
+          <RadioGroup
+            legend="What are you doing?"
+            name="follow-mode"
+            value={mode}
+            onChange={chooseMode}
+            options={[
+              { value: "record", label: "Record contact already made" },
+              { value: "schedule", label: "Schedule a future follow-up" },
+            ]}
+          />
+        </div>
         {mode === "record" ? (
-          <label>Contact date
-            <input type="date" value={at} required max={today || undefined} onChange={(event) => setAt(event.target.value)} />
-          </label>
+          <>
+            <label>Contact date
+              <input type="date" value={at} required max={today || undefined} onChange={(event) => setAt(event.target.value)} />
+            </label>
+            <label>Interest after this contact
+              <select value={interest} onChange={(event) => setInterest(event.target.value)}>
+                <option value="">Leave unchanged</option>
+                {INTERESTS.map((item) => <option key={item}>{item}</option>)}
+              </select>
+            </label>
+            <label className="span-2">What was discussed
+              <textarea rows={3} value={note} required onChange={(event) => setNote(event.target.value)} />
+            </label>
+            <label className="span-2">Next follow-up
+              <span className="field-hint">Optional — leave blank if none is planned</span>
+              <input type="date" value={nextOn} min={today || undefined} onChange={(event) => setNextOn(event.target.value)} />
+            </label>
+          </>
         ) : (
-          <label>Follow-up date
-            <input type="date" value={nextOn} required min={today || undefined} onChange={(event) => setNextOn(event.target.value)} />
-          </label>
+          <>
+            <label className="span-2">Follow-up date
+              <input type="date" value={nextOn} required min={today || undefined} onChange={(event) => setNextOn(event.target.value)} />
+            </label>
+            <label className="span-2">Note
+              <span className="field-hint">Optional</span>
+              <textarea rows={3} value={note} onChange={(event) => setNote(event.target.value)} />
+            </label>
+          </>
         )}
-        {mode === "record" ? (
-          <label>Interest after this contact
-            <select value={interest} onChange={(event) => setInterest(event.target.value)}>
-              <option value="">Leave unchanged</option>
-              {INTERESTS.map((item) => <option key={item}>{item}</option>)}
-            </select>
-          </label>
-        ) : null}
-        <label className="span-2">{mode === "record" ? "What was discussed" : "Note, optional"}
-          <textarea rows={3} value={note} required={mode === "record"} onChange={(event) => setNote(event.target.value)} />
-        </label>
-        {mode === "record" ? (
-          <label>Next follow-up, optional
-            <input type="date" value={nextOn} min={today || undefined} onChange={(event) => setNextOn(event.target.value)} />
-          </label>
-        ) : null}
         {error ? <p className="error span-2" role="alert">{error}</p> : null}
         <div className="dialog-actions span-2">
-          <button type="button" className="quiet" onClick={() => { if (confirmDiscard(dirty && !saving)) onClose(); }}>Cancel</button>
+          <button type="button" className="quiet" onClick={() => { void requestDiscard(dirty && !saving).then((ok) => { if (ok) onClose(); }); }}>Cancel</button>
           <button type="submit" disabled={saving}>{saving ? "Saving…" : mode === "schedule" ? "Schedule follow-up" : "Record contact"}</button>
         </div>
       </form>
@@ -820,7 +1045,7 @@ function CloseDialog({ enquiryId, onClose, onSaved }: { enquiryId: string; onClo
         </label>
         {error ? <p className="error span-2" role="alert">{error}</p> : null}
         <div className="dialog-actions span-2">
-          <button type="button" className="quiet" onClick={() => { if (confirmDiscard(dirty && !saving)) onClose(); }}>Cancel</button>
+          <button type="button" className="quiet" onClick={() => { void requestDiscard(dirty && !saving).then((ok) => { if (ok) onClose(); }); }}>Cancel</button>
           <button type="submit" disabled={saving || !reason}>{saving ? "Closing…" : "Close enquiry"}</button>
         </div>
       </form>

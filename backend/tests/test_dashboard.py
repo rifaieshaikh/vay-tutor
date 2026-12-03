@@ -162,6 +162,7 @@ def test_dashboard_counts_match_the_filtered_lists(client):
     assert body["rejected"] == []
     assert "period" not in body["applied"]
     assert _metric(body, "follow_ups")["count"] == 2
+    assert _metric(body, "enquiries")["count"] == 3
     assert _metric(body, "admissions")["count"] == 3
     assert _metric(body, "students")["count"] == 1
     assert _queue(body, "marksheets")["count"] == 2

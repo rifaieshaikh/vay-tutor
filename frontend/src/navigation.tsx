@@ -2,72 +2,16 @@ import { ReactNode, useEffect, useId, useLayoutEffect, useMemo, useRef, useState
 import { createPortal } from "react-dom";
 import { Link, useLocation } from "react-router-dom";
 import { Session } from "./api";
+import { actionAllowed, jumpCommands, NAV_GROUPS, type NavGroup, type NavIconName, type NavItem } from "./app/navRegistry";
+import { Icon } from "./ui";
 
-type IconName =
-  | "dashboard" | "enquiry" | "admission" | "students" | "institute" | "course" | "batch"
-  | "teacher" | "import" | "marksheet" | "ecr" | "card" | "views" | "access" | "audit" | "settings" | "forms"
-  | "collapse" | "expand";
-
-type Item = { to: string; label: string; action: string; end?: boolean; icon: IconName };
-type Group = { id: string; label: string; icon: IconName; items: Item[] };
+type IconName = NavIconName;
+type Item = NavItem;
+type Group = NavGroup;
 type Command = { id: string; label: string; hint: string; to: string };
 
 const STORAGE_KEY = "vay.sidebar";
-const GROUPS: Group[] = [
-  { id: "dashboard", label: "Dashboard", icon: "dashboard", items: [{ to: "/", label: "Dashboard", action: "dashboard.view", end: true, icon: "dashboard" }] },
-  {
-    id: "admissions",
-    label: "Admissions",
-    icon: "admission",
-    items: [
-      { to: "/students/enquiries", label: "Enquiries", action: "student.lookup", icon: "enquiry" },
-      { to: "/students/admissions", label: "Admissions", action: "student.lookup", icon: "admission" },
-    ],
-  },
-  { id: "students", label: "Students", icon: "students", items: [{ to: "/students", label: "Students", action: "student.lookup", end: true, icon: "students" }] },
-  {
-    id: "academics",
-    label: "Academics",
-    icon: "institute",
-    items: [
-      { to: "/institute", label: "Institute", action: "student.lookup", icon: "institute" },
-      { to: "/courses", label: "Courses", action: "student.lookup", icon: "course" },
-      { to: "/batches", label: "Batches", action: "student.lookup", icon: "batch" },
-    ],
-  },
-  { id: "staff", label: "Staff", icon: "teacher", items: [{ to: "/teachers", label: "Teachers", action: "user.manage", icon: "teacher" }] },
-  {
-    id: "assessments",
-    label: "Assessments",
-    icon: "marksheet",
-    items: [
-      { to: "/ecr", label: "ECR", action: "marksheet.view", icon: "ecr" },
-      { to: "/marksheets", label: "Marksheets", action: "marksheet.view", icon: "marksheet" },
-      { to: "/online-assessments", label: "Online", action: "marksheet.view", icon: "marksheet" },
-      { to: "/scholarship", label: "Scholarship", action: "scholarship.view", icon: "marksheet" },
-    ],
-  },
-  {
-    id: "reports",
-    label: "Reports",
-    icon: "views",
-    items: [
-      { to: "/cards", label: "Progress Cards", action: "progress_card.view", end: true, icon: "card" },
-      { to: "/views", label: "Academic Views", action: "dashboard.view", end: true, icon: "views" },
-    ],
-  },
-  {
-    id: "administration",
-    label: "Administration",
-    icon: "settings",
-    items: [
-      { to: "/access", label: "Users and Access", action: "user.manage", icon: "access" },
-      { to: "/audit", label: "Audit", action: "audit.view", end: true, icon: "audit" },
-      { to: "/settings", label: "Settings", action: "dashboard.view", end: true, icon: "settings" },
-      { to: "/forms", label: "Forms", action: "catalog.edit", end: true, icon: "forms" },
-    ],
-  },
-];
+const GROUPS: Group[] = NAV_GROUPS;
 
 function ownsStudentRecord(pathname: string) {
   return pathname === "/students" || /^\/students\/(?!enquiries(?:\/|$)|admissions(?:\/|$))[^/]+$/.test(pathname);
@@ -80,8 +24,7 @@ function itemActive(pathname: string, item: Item) {
 }
 
 function permitted(session: Session, item: Item) {
-  if (item.action === "catalog.edit") return session.actions.includes("catalog.correct") || session.actions.includes("catalog.manage");
-  return session.actions.includes(item.action);
+  return actionAllowed(session.actions, item.action);
 }
 
 function visibleGroups(session: Session) {
@@ -190,17 +133,7 @@ function NavIcon({ name }: { name: IconName }) {
 }
 
 function commandsFor(session: Session, groups: Group[]): Command[] {
-  const pages = groups.flatMap((group) => group.items.map((item) => ({
-    id: item.to,
-    label: item.label,
-    hint: group.label,
-    to: item.to,
-  })));
-  const actions: Command[] = [];
-  if (session.actions.includes("student.manage")) {
-    actions.push({ id: "action-new-admission", label: "New admission", hint: "Action · Admissions", to: "/students/admissions/new" });
-  }
-  return [...pages, ...actions];
+  return jumpCommands(session.actions, groups);
 }
 
 export function QuickNav({ session, search }: { session: Session; search: string }) {
@@ -318,7 +251,9 @@ export function QuickNav({ session, search }: { session: Session; search: string
           >
             <div className="modal-head">
               <h2 id={titleId}>Jump to</h2>
-              <button type="button" className="quiet" onClick={dismiss}>Close</button>
+              <button type="button" className="modal-close" aria-label="Close" title="Close" onClick={dismiss}>
+                <Icon name="clear" />
+              </button>
             </div>
             <input
               autoFocus

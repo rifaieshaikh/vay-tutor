@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
-import { useExamTypes } from "../academics/kinds";
+import { addCourseExamType, useCourseExamTypes, useExamTypes } from "../academics/kinds";
 import { SyllabusCoverageField, useRootChildConfirm, usePublishedCoverage } from "../academics/syllabus";
 import { StudentDialog } from "../ui";
 
@@ -57,7 +57,6 @@ export function ExamMetadataCreateForm({
   onClose: () => void;
   onCreated: (marksheetId: string) => void;
 }) {
-  const examTypes = useExamTypes();
   const [batches, setBatches] = useState<BatchRow[]>([]);
   const [subjects, setSubjects] = useState<SubjectOption[]>([]);
   const [values, setValues] = useState<ExamMetadataValues>(emptyValues);
@@ -65,10 +64,11 @@ export function ExamMetadataCreateForm({
   const [saving, setSaving] = useState(false);
   const [addKind, setAddKind] = useState<AddKind | null>(null);
   const [loadError, setLoadError] = useState("");
+  const { types: courseExamTypes, reload: reloadExamTypes } = useCourseExamTypes(values.courseId);
   const coverage = usePublishedCoverage(values.courseId, values.subjectId);
   const { guard, dialog: coverageConfirm } = useRootChildConfirm(coverage.options);
 
-  const activeTypes = examTypes.filter((item) => !item.archived);
+  const activeTypes = courseExamTypes.filter((item) => !item.archived);
   const branches = useMemo(() => {
     const map = new Map<string, string>();
     for (const batch of batches) {
@@ -156,7 +156,9 @@ export function ExamMetadataCreateForm({
   async function addNamed(name: string) {
     if (!addKind) return;
     if (addKind === "examType") {
-      const created = await api<{ key: string; label: string }>("/api/v1/exam-types", { method: "POST", body: JSON.stringify({ label: name }) });
+      if (!values.courseId) throw new Error("Choose a course before adding an exam type.");
+      const created = await addCourseExamType(values.courseId, name);
+      reloadExamTypes();
       patch({ examKind: created.key });
       return;
     }
@@ -188,7 +190,7 @@ export function ExamMetadataCreateForm({
           </select>
         </label>
         <label>Course
-          <select aria-label="Course" value={values.courseId} onChange={(event) => patch({ courseId: event.target.value, batchId: "", subjectId: "", syllabusItemIds: [] })}>
+          <select aria-label="Course" value={values.courseId} onChange={(event) => patch({ courseId: event.target.value, batchId: "", subjectId: "", syllabusItemIds: [], examKind: "" })}>
             <option value="">Choose</option>
             {courses.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
@@ -233,9 +235,11 @@ export function ExamMetadataCreateForm({
               <option value="">Choose</option>
               {activeTypes.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
             </select>
-            <button type="button" className="quiet" onClick={() => setAddKind("examType")}>Add</button>
+            <button type="button" className="quiet" disabled={!values.courseId} onClick={() => setAddKind("examType")}>Add</button>
           </span>
         </label>
+        {!values.courseId ? <p className="meta span-2">Choose a course to load its exam types.</p> : null}
+        {values.courseId && !activeTypes.length ? <p className="meta span-2">No exam types on this course yet. Add one here or under Course → Assessment types.</p> : null}
         <label className="span-2">Exam Name
           <input aria-label="Exam Name" value={values.title} onChange={(event) => patch({ title: event.target.value })} autoFocus />
         </label>
@@ -287,7 +291,9 @@ export function ExamMetadataEditForm({
   onClose: () => void;
   onSaved: () => Promise<void>;
 }) {
-  const examTypes = useExamTypes();
+  const { types: courseExamTypes } = useCourseExamTypes(courseId || "");
+  const instituteTypes = useExamTypes();
+  const examTypes = courseId ? courseExamTypes : instituteTypes;
   const activeTypes = examTypes.filter((item) => !item.archived || item.key === initial.examKind);
   const coverage = usePublishedCoverage(examId && courseId ? courseId : "", subjectId);
   const { guard, dialog: coverageConfirm } = useRootChildConfirm(coverage.options);
@@ -336,7 +342,7 @@ export function ExamMetadataEditForm({
       }
       await onSaved();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not save the metadata.");
+      setError(reason instanceof Error ? reason.message : "Could not save the exam details.");
       setSaving(false);
     }
   }

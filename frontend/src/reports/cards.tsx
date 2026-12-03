@@ -1,13 +1,14 @@
-import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, Session } from "../api";
-import { FilterActions, ListToolbar } from "../academics/lists";
+import { FilterActions, ListToolbar, Pager } from "../academics/lists";
 import { ExamType, useExamTypes } from "../academics/kinds";
 import { Band, BandKey, BandMark, bandClass, bandStyle } from "../bands";
 import { periodLabel } from "../context";
 import { Option, optionFits, scopeOptions } from "../filters";
 import { studentRecordHref } from "../students";
-import { StudentDialog, moveTab } from "../ui";
+import { RegisterCard, RegisterCardGrid, StudentDialog, moveTab } from "../ui";
+import { RegisterPage } from "../layouts/PageShells";
 
 type Performance = {
   percentage: number | null;
@@ -261,9 +262,9 @@ function AcademicStats({
           </small>
         </div>
         <div>
-          <span>Absent</span>
+          <span>Missing or absent</span>
           <strong>{(performance?.absent ?? 0) + (performance?.missing ?? 0)}</strong>
-          <small>No mark or marked absent</small>
+          <small>{performance?.missing ?? 0} missing · {performance?.absent ?? 0} absent</small>
         </div>
         <div>
           <span>Joined after exam</span>
@@ -290,7 +291,8 @@ function AcademicStats({
 }
 
 function resultMark(result: Result) {
-  if (result.status === "absent" || result.status === "missing") return "Absent";
+  if (result.status === "missing") return "Missing";
+  if (result.status === "absent") return "Absent";
   if (result.status === "exempt") return "Joined after exam";
   if (result.score == null) return "—";
   return `${result.score} of ${result.maximum ?? "—"}`;
@@ -353,57 +355,6 @@ function restoreListFilters() {
     /* ignore bad stash */
   }
   return next;
-}
-
-function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
-  const panelRef = useRef<HTMLDivElement>(null);
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
-  useEffect(() => {
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const node = panelRef.current;
-    function focusable() {
-      if (!node) return [];
-      return [...node.querySelectorAll<HTMLElement>("button, [href], input, select, textarea")].filter((item) => !item.hasAttribute("disabled"));
-    }
-    const fields = focusable();
-    (fields.find((item) => item.matches("input, select, textarea")) || fields[0] || node)?.focus();
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        closeRef.current();
-        return;
-      }
-      if (event.key !== "Tab") return;
-      const items = focusable();
-      if (items.length === 0) return;
-      const first = items[0];
-      const last = items[items.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    }
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      previous?.focus();
-    };
-  }, []);
-  return (
-    <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <div ref={panelRef} className="modal compact" role="dialog" aria-modal="true" aria-labelledby="report-filters-title" tabIndex={-1}>
-        <div className="modal-head">
-          <h2 id="report-filters-title">{title}</h2>
-          <button type="button" className="text-button" onClick={onClose}>Close</button>
-        </div>
-        {children}
-      </div>
-    </div>
-  );
 }
 
 export function CardsPage({ session }: { session: Session }) {
@@ -684,8 +635,7 @@ export function CardsPage({ session }: { session: Session }) {
     write(next);
   }
 
-  function open(student: Student, enrollment: EnrollmentCard) {
-    stashListFilters(params);
+  function cardHref(student: Student, enrollment: EnrollmentCard) {
     const next = new URLSearchParams();
     const ret = params.get("returnTo");
     if (ret) next.set("returnTo", ret);
@@ -693,7 +643,18 @@ export function CardsPage({ session }: { session: Session }) {
     if (enrollment.batch_id) next.set("batch_id", enrollment.batch_id);
     if (enrollment.branch_id) next.set("branch_id", enrollment.branch_id);
     if (enrollment.course_id) next.set("course_id", enrollment.course_id);
-    write(next);
+    return `/cards?${next.toString()}`;
+  }
+
+  function performanceFooter(enrollment: EnrollmentCard) {
+    const unpublished = enrollment.empty_reason === "unpublished";
+    const row = enrollment.performance;
+    if (unpublished || !row) return "No published results";
+    const parts = [];
+    if (row.percentage != null) parts.push(`${formatPercent(row.percentage)}%`);
+    parts.push(`${row.scored} of ${row.expected} scored`);
+    if (enrollment.latest_exam_date) parts.push(`Latest ${formatDate(enrollment.latest_exam_date)}`);
+    return parts.join(" · ");
   }
 
   function closeCard() {
@@ -801,8 +762,10 @@ export function CardsPage({ session }: { session: Session }) {
     const cardTabs = [...typeTabs.map((tab) => examPanelId(tab.key)), "attention"];
     const activePanel = cardTabs.includes(panel) ? panel : (typeTabs[0] ? examPanelId(typeTabs[0].key) : "attention");
     return (
-      <section className="panel wide print-card" aria-busy={loading}>
-        {listReturn ? <Link className="quiet back-link" to={listReturn}>← Students</Link> : <button type="button" className="quiet back-link" onClick={closeCard}>← Progress cards</button>}
+      <section className="panel wide record-page print-card" aria-busy={loading}>
+        <div className="record-back">
+          {listReturn ? <Link className="quiet back-link" to={listReturn}>← Students</Link> : <button type="button" className="quiet back-link" onClick={closeCard}>← Progress cards</button>}
+        </div>
         {optionsError ? <p className="error" role="alert">{optionsError} <button type="button" className="quiet" onClick={() => setOptionsAttempt((value) => value + 1)}>Try again</button></p> : null}
         <div className="card-head">
           <div className="student-photo" role="img" aria-label={photoId && !photoFailed ? `Photo of ${studentName}` : (studentName ? `Photo space for ${studentName}` : "Student photo")}>
@@ -843,7 +806,7 @@ export function CardsPage({ session }: { session: Session }) {
         </div>
         <p className="print-context">{[`Student code ${studentCode}`, courseName ? `Course ${courseName}` : "", batchName ? `Batch ${batchName}` : ""].filter(Boolean).join(". ")}</p>
         {exportJob ? (
-          <Dialog title={exportJob.format === "pdf" ? "PDF progress card" : "Spreadsheet progress card"} onClose={() => setExportJob(null)}>
+          <StudentDialog title={exportJob.format === "pdf" ? "PDF progress card" : "Spreadsheet progress card"} onClose={() => setExportJob(null)}>
             {exportJob.state === "queued" || exportJob.state === "running" ? <p role="status">Preparing the progress card…</p> : null}
             {exportJob.state === "ready" ? (
               <>
@@ -863,7 +826,7 @@ export function CardsPage({ session }: { session: Session }) {
                 </div>
               </>
             ) : null}
-          </Dialog>
+          </StudentDialog>
         ) : null}
         {error ? <p className="error" role="alert">{error}</p> : null}
         {cardPending ? <p role="status">Loading this card…</p> : null}
@@ -892,8 +855,9 @@ export function CardsPage({ session }: { session: Session }) {
               return (
                 <div key={examPanelId(tab.key)} className={activePanel === examPanelId(tab.key) ? "card-panel" : "card-panel is-hidden"}>
                   <h2 className="sr-only">{tab.label}</h2>
-                  <AcademicStats performance={summary?.performance} subjects={summary?.subjects} subjectName={subjectName} />
                   {lines.length === 0 ? <p>No published subjects on this enrollment.</p> : (
+                    <>
+                  <AcademicStats performance={summary?.performance} subjects={summary?.subjects} subjectName={subjectName} />
                     <div className="table-wrap">
                       <table className="people-table">
                         <caption className="sr-only">{tab.label} results for {shown.display_name}.</caption>
@@ -947,6 +911,7 @@ export function CardsPage({ session }: { session: Session }) {
                         </tbody>
                       </table>
                     </div>
+                    </>
                   )}
                   {typeRetests.length > 0 ? (
                     <div className="table-wrap">
@@ -1052,7 +1017,7 @@ export function CardsPage({ session }: { session: Session }) {
                     {gaps.map((result) => (
                       <tr key={result.id}>
                         <td>{result.marksheet_id ? <Link to={`/marksheets/${result.marksheet_id}?returnTo=${returnTo}`}>{result.title}</Link> : result.title}</td>
-                        <td>Absent</td>
+                        <td>{result.status === "missing" ? "Missing" : "Absent"}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1068,13 +1033,7 @@ export function CardsPage({ session }: { session: Session }) {
   }
 
   return (
-    <section className="panel wide">
-      <div className="page-title">
-        <div>
-          <p className="eyebrow">Students</p>
-          <h1>Progress cards</h1>
-        </div>
-      </div>
+    <RegisterPage eyebrow="Reports" title="Progress cards">
       <ListToolbar
         searchLabel="Search progress cards"
         placeholder="Name or student id"
@@ -1093,60 +1052,48 @@ export function CardsPage({ session }: { session: Session }) {
       />
       {optionsError ? <p className="error" role="alert">{optionsError} <button type="button" className="quiet" onClick={() => setOptionsAttempt((value) => value + 1)}>Try again</button></p> : null}
       {error ? <p className="error" role="alert">{error}</p> : null}
-      {!loading && summary ? (
+      {!loading && summary && total > 0 && summary.with_results > 0 ? (
         <div className="academic-stats">
           <div><span>Weighted performance</span><strong>{summary.percentage == null ? "—" : `${formatPercent(summary.percentage)}%`}</strong>{summary.band ? <BandMark band={summary.band} name={summary.band_name} place={summary.band_place} color={summary.band_color} /> : <small>Scored marks ÷ corresponding maxima</small>}</div>
           <div><span>Students</span><strong>{summary.students}</strong><small>{summary.with_results} with published results</small></div>
           <div><span>Scored results</span><strong>{summary.scored}<small> / {summary.expected}</small></strong><small>Expected exams exclude Joined after exam</small></div>
-          <div><span>Absent</span><strong>{summary.missing + summary.absent}</strong><small>No mark or marked absent</small></div>
+          <div><span>Missing or absent</span><strong>{summary.missing + summary.absent}</strong><small>{summary.missing} missing · {summary.absent} absent</small></div>
           <div><span>Joined after exam</span><strong>{summary.exempt ?? 0}</strong><small>Not counted in expected exams</small></div>
         </div>
       ) : null}
-      {!loading && total === 0 ? <p>{filtered ? "No students match." : "No students yet."}</p> : null}
+      {!loading && total === 0 ? (
+        <p role="status">
+          {filtered
+            ? "No students match this search and scope. Widen the branch, course, batch, or intake filters, or clear search."
+            : "No students in this scope yet. Choose a branch and course in the toolbar, or open Students to enroll someone."}
+        </p>
+      ) : null}
+      {!loading && total > 0 && students.length === 0 ? <p role="status">No students on this page.</p> : null}
       {students.length > 0 ? (
-        <div className="table-wrap">
-          <table className="people-table">
-            <caption className="sr-only">{total} student{total === 1 ? "" : "s"}. Page {page} of {pages}. Sorted by {sort === "percentage" ? "overall percentage" : sort === "exam_date" ? "latest exam" : "name"}.</caption>
-            <thead>
-              <tr>
-                <th aria-sort={sort === "name" ? "ascending" : "none"}>Student</th>
-                <th aria-sort={sort === "percentage" ? "descending" : "none"}>Performance</th>
-                <th>Results</th>
-                <th>Band</th>
-                <th>Batch</th>
-                <th aria-sort={sort === "exam_date" ? "descending" : "none"}>Latest</th>
-              </tr>
-            </thead>
-            <tbody>
-              {students.flatMap((student) => (student.enrollments || []).filter((enrollment) => enrollment.batch_id).map((enrollment) => {
-                const unpublished = enrollment.empty_reason === "unpublished";
-                const row = enrollment.performance;
-                return (
-                  <tr key={`${student.id}:${enrollment.batch_id}`}>
-                    <td>
-                      <div className="student-cell">
-                        <button type="button" className="quiet" onClick={() => open(student, enrollment)}>{student.display_name}</button>
-                        <span className="meta">{student.student_code}</span>
-                      </div>
-                    </td>
-                    <td>{unpublished ? "No published results" : <ScoreBar percentage={row?.percentage ?? null} band={row?.band ?? null} place={row?.band_place} color={row?.band_color} />}</td>
-                    <td className="nowrap">{unpublished || !row ? "—" : `${row.scored} of ${row.expected}`}</td>
-                    <td><BandMark band={row?.band} name={row?.band_name} place={row?.band_place} color={row?.band_color} /></td>
-                    <td>{enrollment.batch_name || optionLabel("batch", enrollment.batch_id) || "Batch"}</td>
-                    <td>{formatDate(enrollment.latest_exam_date || null)}</td>
-                  </tr>
-                );
-              }))}
-            </tbody>
-          </table>
-        </div>
+        <RegisterCardGrid empty={false}>
+          {students.flatMap((student) => (student.enrollments || []).filter((enrollment) => enrollment.batch_id).map((enrollment) => {
+            const unpublished = enrollment.empty_reason === "unpublished";
+            const row = enrollment.performance;
+            const batchLabel = enrollment.batch_name || optionLabel("batch", enrollment.batch_id) || "Batch";
+            return (
+              <li key={`${student.id}:${enrollment.batch_id}`}>
+                <RegisterCard
+                  to={cardHref(student, enrollment)}
+                  tone={unpublished ? "open" : "active"}
+                  status={row?.band_name || undefined}
+                  title={student.display_name}
+                  line={batchLabel}
+                  meta={student.student_code || undefined}
+                  footer={performanceFooter(enrollment)}
+                  onClick={() => stashListFilters(params)}
+                />
+              </li>
+            );
+          }))}
+        </RegisterCardGrid>
       ) : null}
       {!error && total > 0 ? (
-        <p className="pager">
-          <button type="button" className="quiet" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button>
-          <span>{rangeFrom}–{rangeTo} of {total}</span>
-          <button type="button" className="quiet" disabled={page >= pages} onClick={() => setPage(page + 1)}>Next</button>
-        </p>
+        <Pager from={rangeFrom} to={rangeTo} total={total} page={page} pages={pages} onPage={setPage} />
       ) : null}
       {filtersOpen ? (
         <StudentDialog title="Filters" onClose={() => setFiltersOpen(false)}>
@@ -1163,9 +1110,9 @@ export function CardsPage({ session }: { session: Session }) {
                 {draftScope.courses.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
               </select>
             </label>
-            <label>Intake period
-              <select aria-label="Intake period" value={filterDraft.period} onChange={(event) => editDraft("period", event.target.value)}>
-                <option value="">Any period</option>
+            <label>Intake
+              <select aria-label="Intake" value={filterDraft.period} onChange={(event) => editDraft("period", event.target.value)}>
+                <option value="">Any intake</option>
                 {draftScope.periodChoices.map((key) => <option key={key} value={key}>{periodLabel(key)}</option>)}
               </select>
             </label>
@@ -1179,6 +1126,6 @@ export function CardsPage({ session }: { session: Session }) {
           </form>
         </StudentDialog>
       ) : null}
-    </section>
+    </RegisterPage>
   );
 }

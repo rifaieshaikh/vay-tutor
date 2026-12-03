@@ -1,13 +1,14 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { Session, api } from "../api";
 import { notify } from "../notify";
 import { formatDisplayDate } from "../format";
 import { useRecordLabel } from "../orientation";
 import { safeAcademicReturn, safeBatchWorkspace } from "../students";
-import { StudentDialog, moveTab } from "../ui";
+import { askConfirm, catalogStatus, Icon, Menu, RegisterCard, RegisterCardGrid, requestDiscard, StudentDialog, moveTab, useViewportPageSize } from "../ui";
 import { PublishedSyllabusOutline } from "./syllabus";
-import { batchState, intakeLabel } from "./lists";
+import { dateRange, intakeLabel, Pager } from "./lists";
+import { RecordPage } from "../layouts/PageShells";
 
 type Person = {
   id: string;
@@ -47,6 +48,14 @@ type ExamRow = {
   other_batches: { id: string; name: string; branch_name?: string }[];
 };
 type Page<T> = { items: T[]; total: number; page: number; pages: number };
+type BatchSummary = {
+  students_current: number;
+  students_historical: number;
+  teachers_current: number;
+  subjects: number;
+  marksheets: number;
+  marksheets_open: number;
+};
 type Workspace = {
   id: string;
   name: string;
@@ -61,6 +70,7 @@ type Workspace = {
   archived?: boolean;
   closed: boolean;
   revision?: number;
+  summary?: BatchSummary;
   students: Page<Person>;
   curriculum: Subject[];
   assignments: Assignment[];
@@ -99,6 +109,8 @@ const SECTIONS = ["students", "teachers", "syllabus", "assessments"] as const;
 type BatchSection = (typeof SECTIONS)[number];
 
 export function BatchPage({ session }: { session: Session }) {
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const pageSize = useViewportPageSize(viewportRef);
   const { batchId = "" } = useParams();
   const [params, setParams] = useSearchParams();
   const studentPage = Math.max(1, Number(params.get("student_page")) || 1);
@@ -112,7 +124,6 @@ export function BatchPage({ session }: { session: Session }) {
   const assessmentSubject = params.get("assessment_subject") || "";
   const canAssign = session.actions.includes("user.manage");
   const canEnroll = session.actions.includes("student.manage");
-  const canImport = session.actions.includes("marksheet.upload");
   const canCorrect = session.actions.includes("catalog.correct") || session.actions.includes("catalog.manage");
   const [board, setBoard] = useState<Workspace | null>(null);
   const [exams, setExams] = useState<ExamRow[]>([]);
@@ -131,13 +142,14 @@ export function BatchPage({ session }: { session: Session }) {
   const [addingStudent, setAddingStudent] = useState(false);
   const [assigning, setAssigning] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
   const [teacherQuery, setTeacherQuery] = useState("");
   const [teacherStatus, setTeacherStatus] = useState("");
   const [teacherSubject, setTeacherSubject] = useState("");
   useRecordLabel(board && board.id === batchId ? board.name : "");
 
   function loadKey() {
-    return `${batchId}|${studentPage}|${assessmentPage}|${studentQuery}|${studentState}|${assessmentQuery}|${assessmentStatus}|${assessmentSubject}`;
+    return `${batchId}|${studentPage}|${assessmentPage}|${pageSize}|${studentQuery}|${studentState}|${assessmentQuery}|${assessmentStatus}|${assessmentSubject}`;
   }
 
   useEffect(() => {
@@ -147,7 +159,7 @@ export function BatchPage({ session }: { session: Session }) {
     const search = new URLSearchParams({
       student_page: String(studentPage),
       assessment_page: String(assessmentPage),
-      page_size: "8",
+      page_size: String(pageSize),
     });
     if (studentQuery) search.set("student_q", studentQuery);
     if (studentState) search.set("student_state", studentState);
@@ -210,7 +222,7 @@ export function BatchPage({ session }: { session: Session }) {
     const search = new URLSearchParams({
       student_page: String(studentPage),
       assessment_page: String(assessmentPage),
-      page_size: "8",
+      page_size: String(pageSize),
     });
     if (studentQuery) search.set("student_q", studentQuery);
     if (studentState) search.set("student_state", studentState);
@@ -222,7 +234,15 @@ export function BatchPage({ session }: { session: Session }) {
 
   async function setClosed(closed: boolean) {
     if (!board) return;
-    if (closed && !window.confirm("Close this batch? New enrollments stay out.")) return;
+    if (closed) {
+      const ok = await askConfirm({
+        title: "Close batch?",
+        message: "Close this batch? It stops accepting enrollments.",
+        confirmLabel: "Close batch",
+        destructive: true,
+      });
+      if (!ok) return;
+    }
     setSaving(true);
     setError("");
     try {
@@ -341,21 +361,182 @@ export function BatchPage({ session }: { session: Session }) {
   const listBack = safeAcademicReturn(params.get("returnTo")) || "/batches";
   const reportQuery = contextQuery(board);
 
+  const status = catalogStatus(board);
+  const dates = dateRange(board.started_on, board.ended_on);
+  const intake = intakeLabel(board.session_key);
+  const placeLine = [
+    board.branch_name,
+    board.course_name,
+    intake !== "Not recorded" ? intake : "",
+  ].filter(Boolean).join(" · ");
+  const scheduleLine = [dates, board.timings].filter(Boolean).join(" · ");
+  const summary: BatchSummary = board.summary || {
+    students_current: board.students.total,
+    students_historical: 0,
+    teachers_current: new Set(board.assignments.filter((row) => row.status === "current").map((row) => row.teacher_id)).size,
+    subjects: board.curriculum.length,
+    marksheets: board.assessments.total,
+    marksheets_open: board.assessments.items.filter((row) => row.status === "draft" || row.status === "submitted").length,
+  };
+  const summaryCards = [
+    {
+      key: "students",
+      label: "Current students",
+      count: summary.students_current,
+      hint: summary.students_historical ? `${summary.students_historical} historical` : "Enrolled now",
+      section: "students" as BatchSection,
+      attention: false,
+    },
+    {
+      key: "teachers",
+      label: "Teachers",
+      count: summary.teachers_current,
+      hint: "Current teaching assignments",
+      section: "teachers" as BatchSection,
+      attention: false,
+    },
+    {
+      key: "subjects",
+      label: "Subjects",
+      count: summary.subjects,
+      hint: "On the course syllabus",
+      section: "syllabus" as BatchSection,
+      attention: false,
+    },
+    {
+      key: "marksheets",
+      label: "Marksheets",
+      count: summary.marksheets,
+      hint: summary.marksheets_open ? `${summary.marksheets_open} need attention` : "All clear",
+      section: "assessments" as BatchSection,
+      attention: summary.marksheets_open > 0,
+    },
+  ];
+
   return (
-    <section className="panel wide">
-      <p className="meta"><Link to={listBack}>Batches</Link></p>
-      <div className="title-row">
-        <div>
-          <p className="eyebrow">Batch</p>
-          <h1>{board.name}</h1>
-          <p className="meta">{batchState(board)}{(board.closed || board.archived) ? ". New enrollments and assignments stay out." : ""}</p>
-        </div>
-        <div className="row-actions">
-          {canCorrect ? <button type="button" onClick={() => { setEditing(true); setError(""); }}>Edit batch</button> : null}
-          {canCorrect ? <button type="button" className="secondary" disabled={saving} onClick={() => void setClosed(!board.closed)}>{board.closed ? "Reopen batch" : "Close batch"}</button> : null}
-          <Link to={`/views?level=batch&${reportQuery.toString()}`}>View performance</Link>
-        </div>
-      </div>
+    <RecordPage
+      eyebrow="Batch"
+      title={board.name}
+      status={status}
+      lead={(
+        <>
+          <p className="meta">{placeLine || "Place not recorded"}</p>
+          {scheduleLine ? <p className="meta">{scheduleLine}</p> : null}
+        </>
+      )}
+      actions={section === "students" && canEnroll && !board.closed && !board.archived ? (
+        <button type="button" onClick={() => setAddingStudent(true)}>Add enrollment</button>
+      ) : null}
+      menu={(
+        <Menu
+          open={actionsOpen}
+          onOpenChange={setActionsOpen}
+          label="Actions"
+          variant="actions"
+          align="end"
+          actions
+        >
+          {canCorrect ? (
+            <button type="button" role="menuitem" onClick={() => { setActionsOpen(false); setEditing(true); setError(""); }}>
+              <Icon name="edit" />
+              <span className="register-bar-action-copy">
+                <strong>Edit batch</strong>
+                <span>Name, dates, and placement</span>
+              </span>
+            </button>
+          ) : null}
+          {canCorrect ? (
+            <button type="button" role="menuitem" disabled={saving} onClick={() => { setActionsOpen(false); void setClosed(!board.closed); }}>
+              <Icon name="clear" />
+              <span className="register-bar-action-copy">
+                <strong>{board.closed ? "Reopen batch" : "Close batch"}</strong>
+                <span>{board.closed ? "Accept enrollments again" : "Stop new enrollments"}</span>
+              </span>
+            </button>
+          ) : null}
+          {board.branch_id ? (
+            <Link role="menuitem" to={`/institute/branches/${board.branch_id}?returnTo=${returnTo}`} onClick={() => setActionsOpen(false)}>
+              <Icon name="view" />
+              <span className="register-bar-action-copy">
+                <strong>Open branch</strong>
+                <span>{board.branch_name || "Branch"}</span>
+              </span>
+            </Link>
+          ) : null}
+          {board.course_id ? (
+            <Link role="menuitem" to={`/courses/${board.course_id}?returnTo=${returnTo}`} onClick={() => setActionsOpen(false)}>
+              <Icon name="view" />
+              <span className="register-bar-action-copy">
+                <strong>Open course</strong>
+                <span>{board.course_name || "Course"}</span>
+              </span>
+            </Link>
+          ) : null}
+          <Link role="menuitem" to={`/views?level=batch&${reportQuery.toString()}`} onClick={() => setActionsOpen(false)}>
+            <Icon name="view" />
+            <span className="register-bar-action-copy">
+              <strong>View performance</strong>
+              <span>Academic view for this batch</span>
+            </span>
+          </Link>
+          <Link role="menuitem" to={`/cards?${reportQuery.toString()}`} onClick={() => setActionsOpen(false)}>
+            <Icon name="card" />
+            <span className="register-bar-action-copy">
+              <strong>Progress cards</strong>
+              <span>Published results for this batch</span>
+            </span>
+          </Link>
+          <Link role="menuitem" to={`/marksheets?${reportQuery.toString()}`} onClick={() => setActionsOpen(false)}>
+            <Icon name="view" />
+            <span className="register-bar-action-copy">
+              <strong>Marksheets</strong>
+              <span>Open marksheets in this scope</span>
+            </span>
+          </Link>
+          <Link role="menuitem" to={`/ecr/${board.id}`} onClick={() => setActionsOpen(false)}>
+            <Icon name="view" />
+            <span className="register-bar-action-copy">
+              <strong>Exam register</strong>
+              <span>Exams for this batch</span>
+            </span>
+          </Link>
+        </Menu>
+      )}
+      back={<Link className="quiet back-link" to={listBack}>← Batches</Link>}
+      summary={(
+        <ul className="overview-metric-grid batch-summary-cards" aria-label="Batch summary">
+          {summaryCards.map((card) => (
+            <li key={card.key}>
+              <button
+                type="button"
+                className={`overview-metric-card${card.attention ? " is-attention" : ""}${section === card.section ? " is-selected" : ""}`}
+                onClick={() => chooseSection(card.section)}
+              >
+                <span className="overview-metric-label">{card.label}</span>
+                <strong className="overview-metric-count">{card.count}</strong>
+                <span className="overview-metric-hint">{card.hint}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      tabs={(
+        <nav className="page-tabs" role="tablist" aria-label="Batch" onKeyDown={(event) => moveTab(event, SECTIONS, section, chooseSection)}>
+          <button type="button" role="tab" aria-selected={section === "students"} onClick={() => chooseSection("students")}>
+            Students · {summary.students_current}
+          </button>
+          <button type="button" role="tab" aria-selected={section === "teachers"} onClick={() => chooseSection("teachers")}>
+            Teachers · {summary.teachers_current}
+          </button>
+          <button type="button" role="tab" aria-selected={section === "syllabus"} onClick={() => chooseSection("syllabus")}>
+            Syllabus · {summary.subjects}
+          </button>
+          <button type="button" role="tab" aria-selected={section === "assessments"} onClick={() => chooseSection("assessments")}>
+            Assessments · {summary.marksheets}
+          </button>
+        </nav>
+      )}
+    >
       {error ? <p className="error" role="alert">{error}</p> : null}
       {editing ? (
         <BatchEditor
@@ -376,28 +557,10 @@ export function BatchPage({ session }: { session: Session }) {
           }}
         />
       ) : null}
-      <dl className="facts">
-        <div><dt>Branch</dt><dd>{board.branch_id ? <Link to={`/institute/branches/${board.branch_id}`}>{board.branch_name || "Branch"}</Link> : "Not recorded"}</dd></div>
-        <div><dt>Course</dt><dd>{board.course_id ? <Link to={`/courses/${board.course_id}`}>{board.course_name || "Course"}</Link> : "Not recorded"}</dd></div>
-        <div><dt>Intake</dt><dd>{intakeLabel(board.session_key)}</dd></div>
-        <div><dt>Start</dt><dd>{formatDisplayDate(board.started_on)}</dd></div>
-        <div><dt>End</dt><dd>{formatDisplayDate(board.ended_on)}</dd></div>
-        <div><dt>Schedule</dt><dd>{board.timings || "Not recorded"}</dd></div>
-      </dl>
-      <div className="page-tabs" role="tablist" aria-label="Batch" onKeyDown={(event) => moveTab(event, SECTIONS, section, chooseSection)}>
-        <button type="button" role="tab" aria-selected={section === "students"} onClick={() => chooseSection("students")}>Students</button>
-        <button type="button" role="tab" aria-selected={section === "teachers"} onClick={() => chooseSection("teachers")}>Teachers</button>
-        <button type="button" role="tab" aria-selected={section === "syllabus"} onClick={() => chooseSection("syllabus")}>Syllabus</button>
-        <button type="button" role="tab" aria-selected={section === "assessments"} onClick={() => chooseSection("assessments")}>Assessments</button>
-      </div>
 
       {section === "students" ? (
         <>
-          <div className="title-row">
-            <h2>Students <span className="meta">{board.students.total}</span></h2>
-            {canEnroll && !board.closed && !board.archived ? <button type="button" onClick={() => setAddingStudent(true)}>Add enrollment</button> : null}
-          </div>
-          <form className="toolbar" onSubmit={(event) => {
+          <form className="register-bar register-bar-embedded" onSubmit={(event) => {
             event.preventDefault();
             const next = new URLSearchParams(params);
             const field = event.currentTarget.elements.namedItem("student_q");
@@ -407,47 +570,56 @@ export function BatchPage({ session }: { session: Session }) {
             next.delete("student_page");
             setParams(next);
           }}>
-            <label>Search
-              <input name="student_q" defaultValue={studentQuery} aria-label="Search students in this batch" placeholder="Name or code" />
-            </label>
-            <label>Enrollment
-              <select aria-label="Enrollment status" value={studentState} onChange={(event) => {
-                const next = new URLSearchParams(params);
-                if (event.target.value) next.set("student_state", event.target.value);
-                else next.delete("student_state");
-                next.delete("student_page");
-                setParams(next);
-              }}>
-                <option value="">Current and historical</option>
-                <option value="current">Current</option>
-                <option value="historical">Historical</option>
-              </select>
-            </label>
-            <button type="submit">Search</button>
+            <div className="register-bar-tools">
+              <label className="register-bar-search">
+                <span className="sr-only">Search students</span>
+                <input name="student_q" defaultValue={studentQuery} aria-label="Search students in this batch" placeholder="Name or code" />
+              </label>
+              <label>
+                <span className="sr-only">Enrollment</span>
+                <select aria-label="Enrollment status" value={studentState} onChange={(event) => {
+                  const next = new URLSearchParams(params);
+                  if (event.target.value) next.set("student_state", event.target.value);
+                  else next.delete("student_state");
+                  next.delete("student_page");
+                  setParams(next);
+                }}>
+                  <option value="">Current and historical</option>
+                  <option value="current">Current</option>
+                  <option value="historical">Historical</option>
+                </select>
+              </label>
+              <button type="submit">Search</button>
+            </div>
           </form>
           {board.students.total === 0 ? <p>{studentQuery || studentState ? "No students match." : "No students are enrolled in this batch."}</p> : (
             <>
-              <div className="table-wrap">
-                <table className="people-table">
-                  <caption className="sr-only">Students in {board.name}.</caption>
-                  <thead><tr><th>Name</th><th>Code</th><th>From</th><th>Until</th></tr></thead>
-                  <tbody>
-                    {board.students.items.map((row) => (
-                      <tr key={row.enrollment_id}>
-                        <td><Link to={`/students/${row.id}?${contextQuery(board)}&returnTo=${returnTo}`}>{row.display_name}</Link></td>
-                        <td>{row.student_code || "Not recorded"}</td>
-                        <td>{formatDisplayDate(row.started_on)}</td>
-                        <td>{formatDisplayDate(row.ended_on)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <p className="pager">
-                <button type="button" className="quiet" disabled={board.students.page <= 1} onClick={() => turn("student_page", board.students.page - 1)}>Previous</button>
-                <span>{board.students.page} of {board.students.pages}</span>
-                <button type="button" className="quiet" disabled={board.students.page >= board.students.pages} onClick={() => turn("student_page", board.students.page + 1)}>Next</button>
-              </p>
+              <RegisterCardGrid viewportRef={viewportRef} empty={board.students.items.length === 0}>
+                {board.students.items.map((row) => {
+                  const historical = Boolean(row.ended_on);
+                  const dates = dateRange(row.started_on, row.ended_on);
+                  return (
+                    <li key={row.enrollment_id}>
+                      <RegisterCard
+                        to={`/students?student=${row.id}&${contextQuery(board)}`}
+                        tone={historical ? "closed" : "enrolled"}
+                        status={historical ? "Historical" : "Current"}
+                        title={row.display_name}
+                        line={row.student_code || "No student ID"}
+                        footer={dates || undefined}
+                      />
+                    </li>
+                  );
+                })}
+              </RegisterCardGrid>
+              <Pager
+                from={board.students.total === 0 ? 0 : (board.students.page - 1) * pageSize + 1}
+                to={Math.min(board.students.total, (board.students.page - 1) * pageSize + board.students.items.length)}
+                total={board.students.total}
+                page={board.students.page}
+                pages={board.students.pages}
+                onPage={(nextPage) => turn("student_page", nextPage)}
+              />
             </>
           )}
         </>
@@ -479,35 +651,43 @@ export function BatchPage({ session }: { session: Session }) {
             </label>
           </form>
           {visibleAssignments.length === 0 ? <p>{board.assignments.length === 0 ? "No teacher is assigned to this batch." : "No teachers match."}</p> : (
-            <div className="table-wrap">
-              <table className="people-table">
-                <caption className="sr-only">Teachers for {board.name}.</caption>
-                <thead><tr><th>Teacher</th><th>Subject</th><th>Paper</th><th>From</th><th>Until</th><th>Status</th>{canAssign ? <th>Actions</th> : null}</tr></thead>
-                <tbody>
-                  {visibleAssignments.map((row) => (
-                    <tr key={row.id}>
-                      <td><Link to={`/teachers/${row.teacher_id}?returnTo=${returnTo}`}>{row.teacher_name}</Link></td>
-                      <td>{row.subject_name || "Not recorded"}</td>
-                      <td>{row.paper_name || "Every paper"}</td>
-                      <td>{formatDisplayDate(row.started_on)}</td>
-                      <td>{formatDisplayDate(row.ended_on)}</td>
-                      <td>{row.status === "ended" ? "Ended" : "Current"}</td>
-                      {canAssign ? <td>{row.status === "current" ? <button type="button" className="quiet" onClick={() => endAssignment(row)}>End</button> : null}</td> : null}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <RegisterCardGrid viewportRef={viewportRef} empty={visibleAssignments.length === 0}>
+              {visibleAssignments.map((row) => {
+                const dates = dateRange(row.started_on, row.ended_on);
+                const ended = row.status === "ended";
+                return (
+                  <li key={row.id}>
+                    <RegisterCard
+                      to={`/teachers/${row.teacher_id}?returnTo=${returnTo}`}
+                      tone={ended ? "closed" : "active"}
+                      status={ended ? "Ended" : "Current"}
+                      title={row.teacher_name}
+                      line={[row.subject_name || "Subject not recorded", row.paper_name || "Every paper"].join(" · ")}
+                      meta={dates || undefined}
+                      footer={canAssign && !ended ? (
+                        <button
+                          type="button"
+                          className="quiet"
+                          onClick={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            void endAssignment(row);
+                          }}
+                        >
+                          End assignment
+                        </button>
+                      ) : undefined}
+                    />
+                  </li>
+                );
+              })}
+            </RegisterCardGrid>
           )}
         </>
       ) : null}
 
       {section === "syllabus" ? (
-        <>
-          <h2>Syllabus</h2>
-          <p className="meta">The published syllabus for {board.course_name || "the course"}. {board.course_id ? <Link to={`/courses/${board.course_id}?section=syllabus`}>{canCorrect ? "Edit the course syllabus" : "Open the course syllabus"}</Link> : null}</p>
-          <PublishedSyllabusOutline courseId={board.course_id} />
-        </>
+        <PublishedSyllabusOutline courseId={board.course_id} />
       ) : null}
 
       {section === "assessments" ? (
@@ -554,32 +734,26 @@ export function BatchPage({ session }: { session: Session }) {
             </label>
             <button type="submit">Search</button>
           </form>
-          {visibleExams.length === 0 ? <p>{assessmentQuery || assessmentStatus || assessmentSubject ? "No exams match." : <>No exams are recorded for this batch. {canImport ? <Link to={`/ecr/${board.id}`}>Open the exam register</Link> : "A permitted user can record an exam."}</>}</p> : (
-            <div className="table-wrap">
-              <table className="people-table">
-                <caption className="sr-only">Exams for {board.name}.</caption>
-                <thead><tr><th>Exam</th><th>Scope</th><th>Status</th><th>Exam date</th><th>Attended</th></tr></thead>
-                <tbody>
-                  {visibleExams.map((row) => (
-                    <tr key={row.id}>
-                      <td><Link to={`/marksheets/${row.marksheet_id}?${reportQuery.toString()}&returnTo=${returnTo}`}>{row.title}</Link></td>
-                      <td>{row.scope_label}</td>
-                      <td>{row.marksheet_status || "draft"}</td>
-                      <td>{formatDisplayDate(row.exam_date)}</td>
-                      <td>{row.attended} / {row.roster_total}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+          {visibleExams.length === 0 ? <p>{assessmentQuery || assessmentStatus || assessmentSubject ? "No exams match." : "No exams are recorded for this batch."}</p> : (
+            <RegisterCardGrid viewportRef={viewportRef} empty={visibleExams.length === 0}>
+              {visibleExams.map((row) => {
+                const sheetStatus = row.marksheet_status || "draft";
+                return (
+                  <li key={row.id}>
+                    <RegisterCard
+                      to={`/marksheets/${row.marksheet_id}?${reportQuery.toString()}&returnTo=${returnTo}`}
+                      tone={sheetStatus}
+                      status={sheetStatus}
+                      title={row.title}
+                      line={row.scope_label}
+                      meta={`${row.attended} / ${row.roster_total} attended`}
+                      footer={formatDisplayDate(row.exam_date)}
+                    />
+                  </li>
+                );
+              })}
+            </RegisterCardGrid>
           )}
-          <p>
-            <Link to={`/ecr/${board.id}`}>Exam register</Link>
-            {" · "}
-            <Link to={`/marksheets?${reportQuery.toString()}`}>Open marksheets</Link>
-            {" · "}
-            <Link to={`/cards?${reportQuery.toString()}`}>Open progress cards</Link>
-          </p>
         </>
       ) : null}
 
@@ -641,7 +815,7 @@ export function BatchPage({ session }: { session: Session }) {
           </form>
         </StudentDialog>
       ) : null}
-    </section>
+    </RecordPage>
   );
 }
 
@@ -724,8 +898,8 @@ function BatchEditor({
     if (offered.length && !offered.includes(branchId)) setBranchId(offered.find(Boolean) || "");
   }
 
-  function requestClose() {
-    if (dirty && !window.confirm("Discard the unsaved changes?")) return;
+  async function requestClose() {
+    if (!(await requestDiscard(dirty))) return;
     onClose();
   }
 
@@ -766,7 +940,7 @@ function BatchEditor({
   }
 
   return (
-    <StudentDialog title="Edit batch" onClose={requestClose}>
+    <StudentDialog title="Edit batch" onClose={() => void requestClose()}>
       <form onSubmit={save}>
         <label>Name
           <input value={name} aria-label="Batch name" onChange={(event) => setName(event.target.value)} />
@@ -799,8 +973,9 @@ function BatchEditor({
           </p>
         ) : null}
         <label>
-          <input type="checkbox" checked={closed} aria-label="Closed" onChange={(event) => setClosed(event.target.checked)} /> Closed
-        </label>        <p className="meta">Closing the batch keeps new enrollments out. The end date stays a date on the batch.</p>
+          <input type="checkbox" checked={closed} aria-label="Closed" onChange={(event) => setClosed(event.target.checked)} /> Closed (not accepting enrollments)
+        </label>
+        <p className="meta">Closing the batch keeps new enrollments out. The end date stays a date on the batch.</p>
         <div className="form-grid">
           <label>Start date
             <input type="date" value={startedOn} aria-label="Start date" onChange={(event) => setStartedOn(event.target.value)} />
@@ -809,13 +984,13 @@ function BatchEditor({
             <input type="date" value={endedOn} aria-label="End date" onChange={(event) => setEndedOn(event.target.value)} />
           </label>
         </div>
-        <p className="meta">An end date, including a future date, closes new enrollments immediately. Intake stays on the batch name.</p>
+        <p className="meta">Intake stays on the batch name.</p>
         <label>Schedule
           <input value={timings} aria-label="Schedule" onChange={(event) => setTimings(event.target.value)} />
         </label>
         {error ? <p className="error" role="alert">{error}</p> : null}
         <div className="dialog-actions">
-          <button type="button" className="quiet" onClick={requestClose}>Cancel</button>
+          <button type="button" className="quiet" onClick={() => void requestClose()}>Cancel</button>
           <button type="submit" disabled={saving || !name.trim() || !courseId || !branchId}>{saving ? "Saving…" : "Save"}</button>
         </div>
       </form>

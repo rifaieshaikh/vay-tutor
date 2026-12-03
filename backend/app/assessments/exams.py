@@ -9,7 +9,8 @@ from bson import ObjectId
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.academics.curriculum import active_exam_type, public_exam_types, public_kinds
+from app.academics.curriculum import active_exam_type, public_kinds
+from app.assessments.online import course_exam_types
 from app.academics.syllabus import resolve_syllabus_scope, syllabus_titles
 from app.acl import allows
 from app.deps import current_user, db, write_audit
@@ -308,10 +309,7 @@ async def create_exam(request: Request, body: ExamCreate) -> dict:
         raise AppError(422, "exam.title", "Enter a title.", field="title")
     exam_date = _date(body.exam_date)
     database = db(request)
-    institute = await database.institutes.find_one({"_id": user["institute_id"]})
     exam_kind = body.exam_kind.strip()
-    if exam_kind and active_exam_type(public_exam_types((institute or {}).get("exam_types")), exam_kind) is None:
-        raise AppError(422, "exam.type", "Choose an exam type.", field="exam_kind")
     batch_ids = list(dict.fromkeys(body.batch_ids))
     batches = await database.batches.find(
         {"_id": {"$in": batch_ids}, "institute_id": user["institute_id"]}
@@ -324,6 +322,8 @@ async def create_exam(request: Request, body: ExamCreate) -> dict:
     if len(course_ids) != 1:
         raise AppError(422, "exam.batch", "Every batch must be the same course.", field="batch_ids")
     course_id = batches[0].get("course_id")
+    if exam_kind and active_exam_type(await course_exam_types(database, course_id), exam_kind) is None:
+        raise AppError(422, "exam.type", "Choose an exam type for this course.", field="exam_kind")
     subject = await database.subjects.find_one({
         "_id": body.subject_id,
         "institute_id": user["institute_id"],
@@ -656,9 +656,8 @@ async def patch_exam(request: Request, exam_id: str, body: ExamPatch) -> dict:
         result_updates["maximum"] = body.maximum
     if body.exam_kind is not None:
         exam_kind = body.exam_kind.strip()
-        institute = await database.institutes.find_one({"_id": user["institute_id"]})
-        if active_exam_type(public_exam_types((institute or {}).get("exam_types")), exam_kind) is None:
-            raise AppError(422, "exam.type", "Choose an exam type.", field="exam_kind")
+        if active_exam_type(await course_exam_types(database, exam.get("course_id") or ""), exam_kind) is None:
+            raise AppError(422, "exam.type", "Choose an exam type for this course.", field="exam_kind")
         changes["exam_kind"] = exam_kind
     if body.syllabus_item_ids is not None:
         resolved = await resolve_syllabus_scope(

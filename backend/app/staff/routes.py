@@ -8,8 +8,10 @@ from pymongo.errors import DuplicateKeyError
 
 from app.accounts import _guard_delegate, _role, _role_actions, bump_session
 from app.acl import allows, clean_scope, describe_scope
+from app.academics.catalog import place_changes, place_pin, place_text, place_view
 from app.deps import current_user, db, grants_for, institute_resource, new_id, public_grant, require, write_audit
 from app.errors import AppError
+from app.paging import page_of
 from app.security import hash_password, name_key, password_error
 
 router = APIRouter(prefix="/api/v1")
@@ -31,10 +33,42 @@ class TeacherBody(BaseModel):
     app_user: bool = False
     email: str = ""
     password: str = ""
+    street: str = ""
+    place: str = ""
+    district: str = ""
+    state: str = ""
+    pin: str = ""
+    phone: str = ""
+    notes: str = ""
 
 
 class TeacherPatch(BaseModel):
     active: bool | None = None
+    name: str | None = None
+    street: str | None = None
+    place: str | None = None
+    district: str | None = None
+    state: str | None = None
+    pin: str | None = None
+    phone: str | None = None
+    email: str | None = None
+    notes: str | None = None
+
+
+def _contact_fields(body: TeacherBody | TeacherPatch, *, require_sent: bool = False) -> dict:
+    fields = ("street", "place", "district", "state", "phone", "email", "notes")
+    limits = {"street": 200, "place": 80, "district": 80, "state": 80, "phone": 30, "email": 120, "notes": 500}
+    sent = body.model_fields_set if require_sent else set(fields) | {"pin"}
+    out: dict = {}
+    for field in fields:
+        if field not in sent:
+            continue
+        text = place_text(getattr(body, field), limits[field], field)
+        out[field] = text or None
+    if "pin" in sent:
+        pin = place_pin(getattr(body, "pin"))
+        out["pin"] = pin or None
+    return out
 
 
 def _part_grants(
@@ -100,22 +134,27 @@ async def _teacher_payload(
     if teacher.get("user_id") and grants is None:
         grants = await grants_for(request, teacher["user_id"])
     rows = grants if teacher.get("user_id") else _assignment_grants(teacher)
+    contact = place_view(teacher)
+    login_email = user.get("email") if user else None
+    if not contact.get("email") and login_email:
+        contact["email"] = login_email
     return {
         "id": teacher["_id"],
         "name": teacher["name"],
         "active": user["active"] if user else bool(teacher.get("active", True)),
         "app_user": bool(teacher.get("user_id")),
         "user_id": teacher.get("user_id"),
-        "email": user.get("email") if user else None,
+        "login_email": login_email,
+        **contact,
         "grants": [_shown_grant(row) for row in rows or []],
     }
 
 
 @router.get("/teachers")
-async def list_teachers(request: Request) -> dict:
+async def list_teachers(request: Request, q: str = "", page: int = 1, page_size: int = 8) -> dict:
     actor = await current_user(request)
     require(actor, "user.manage", institute_resource(actor))
-    teachers = await db(request).teachers.find({"institute_id": actor["institute_id"]}).to_list(length=500)
+    teachers = await db(request).teachers.find({"institute_id": actor["institute_id"]}).to_list(length=5000)
     user_ids = [item["user_id"] for item in teachers if item.get("user_id")]
     users = {}
     grants: dict[str, list[dict]] = {}
@@ -133,7 +172,17 @@ async def list_teachers(request: Request) -> dict:
         linked = users.get(teacher.get("user_id"))
         held = grants.get(teacher.get("user_id"), []) if teacher.get("user_id") else None
         items.append(await _teacher_payload(request, teacher, linked, held))
-    return {"items": items}
+    needle = " ".join(q.split()).lower()
+    if needle:
+        items = [
+            item
+            for item in items
+            if needle
+            in f"{item['name']} {item.get('email') or ''} {item.get('phone') or ''} {item.get('place') or ''} {item.get('login_email') or ''}".lower()
+        ]
+    items.sort(key=lambda item: item["name"].lower())
+    paged, total, number, pages = page_of(items, page, page_size)
+    return {"items": paged, "total": total, "page": number, "pages": pages}
 
 
 @router.post("/teachers")
@@ -144,10 +193,11 @@ async def create_teacher(request: Request, body: TeacherBody) -> dict:
     if not name:
         raise AppError(422, "teacher.empty", "Enter a name.")
     user_id = None
+    contact = _contact_fields(body)
     if body.app_user:
-        email = body.email.strip()
+        email = (body.email or "").strip()
         if not email or not body.password:
-            raise AppError(422, "teacher.account", "Enter a username and a password.")
+            raise AppError(422, "teacher.account", "Enter an email and a password.")
         problem = password_error(body.password)
         if problem:
             raise AppError(422, "auth.password", problem, field="password")
@@ -166,10 +216,11 @@ async def create_teacher(request: Request, body: TeacherBody) -> dict:
                 "session_version": 1,
             })
         except DuplicateKeyError:
-            raise AppError(409, "user.exists", "A user with that username already exists.") from None
+            raise AppError(409, "user.exists", "A user with that email already exists.") from None
         await write_audit(
             request, actor, "user.create", None, {"user_id": user_id, "role": "teacher"}, institute_resource(actor)
         )
+        contact["email"] = place_text(email, 120, "email") or None
     teacher_id = new_id()
     teacher = {
         "_id": teacher_id,
@@ -178,6 +229,7 @@ async def create_teacher(request: Request, body: TeacherBody) -> dict:
         "active": True,
         "user_id": user_id,
         "assignments": [],
+        **contact,
     }
     await db(request).teachers.insert_one(teacher)
     await write_audit(
@@ -213,18 +265,48 @@ async def patch_teacher(request: Request, teacher_id: str, body: TeacherPatch) -
     if teacher is None:
         raise AppError(404, "not_found", "That record was not found.")
     if teacher.get("user_id"):
-        raise AppError(422, "teacher.app_user", "Deactivate this person from Users and access.")
+        if body.name is not None:
+            raise AppError(422, "teacher.app_user", "Update the name from Users and access.")
+        if body.active is not None:
+            raise AppError(422, "teacher.app_user", "Deactivate this person from Users and access.")
+    changes: dict = {}
+    before: dict = {}
+    unsets: dict = {}
+    if body.name is not None:
+        name = " ".join(body.name.split())
+        if not name:
+            raise AppError(422, "teacher.empty", "Enter a name.")
+        if name != teacher.get("name"):
+            before["name"] = teacher.get("name")
+            changes["name"] = name
     if body.active is not None and body.active != bool(teacher.get("active", True)):
-        await db(request).teachers.update_one({"_id": teacher_id}, {"$set": {"active": body.active}})
+        before["active"] = bool(teacher.get("active", True))
+        changes["active"] = body.active
+    place_sets, place_unsets = place_changes(body, teacher)
+    for field, value in place_sets.items():
+        before[field] = teacher.get(field) or None
+        changes[field] = value
+    for field in place_unsets:
+        before[field] = teacher.get(field) or None
+        unsets[field] = ""
+    update: dict = {}
+    if changes:
+        update["$set"] = changes
+    if unsets:
+        update["$unset"] = unsets
+    if update:
+        await db(request).teachers.update_one({"_id": teacher_id}, update)
         await write_audit(
             request,
             actor,
             "teacher.update",
-            {"active": bool(teacher.get("active", True))},
-            {"active": body.active},
+            before,
+            {**changes, **{field: None for field in unsets}},
             institute_resource(actor),
         )
-        teacher["active"] = body.active
+        teacher.update(changes)
+        for field in unsets:
+            teacher[field] = None
     return await _teacher_payload(request, teacher)
 
 

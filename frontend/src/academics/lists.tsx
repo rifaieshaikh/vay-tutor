@@ -1,6 +1,8 @@
-import { FormEvent, useEffect } from "react";
+import { FormEvent, ReactNode, useEffect, useState } from "react";
 import type { SetURLSearchParams } from "react-router-dom";
 import { periodLabel } from "../context";
+import { formatDisplayDate } from "../format";
+import { Icon, Menu, Text } from "../ui";
 
 export const PAGE_SIZE = 8;
 
@@ -14,6 +16,17 @@ export function batchState(row: { archived?: boolean; closed?: boolean }) {
   if (row.archived) return "Archived";
   if (row.closed) return "Closed";
   return "Current";
+}
+
+export function dateRange(started?: string | null, ended?: string | null) {
+  const from = formatDisplayDate(started);
+  const until = formatDisplayDate(ended);
+  const fromOk = from && from !== "Not recorded";
+  const untilOk = until && until !== "Not recorded";
+  if (!fromOk && !untilOk) return "";
+  if (fromOk && untilOk) return `${from} – ${until}`;
+  if (fromOk) return `From ${from}`;
+  return `Until ${until}`;
 }
 
 export function pageOf<T>(rows: T[], page: number, size = PAGE_SIZE) {
@@ -76,6 +89,7 @@ export function putParam(params: URLSearchParams, key: string, value: string) {
 }
 
 export function ListToolbar({
+  title,
   searchLabel,
   placeholder,
   query,
@@ -85,12 +99,14 @@ export function ListToolbar({
   sortOptions,
   onSort,
   onOpenFilters,
+  actions,
   summary,
   chips,
   onRemove,
   onClear,
   filtered,
 }: {
+  title?: string;
   searchLabel: string;
   placeholder?: string;
   query: string;
@@ -100,12 +116,14 @@ export function ListToolbar({
   sortOptions: readonly (readonly [string, string])[];
   onSort: (value: string) => void;
   onOpenFilters: () => void;
-  summary: string;
+  actions?: ReactNode;
+  summary?: string;
   chips: { key: string; label: string }[];
   onRemove: (key: string) => void;
   onClear: () => void;
   filtered: boolean;
 }) {
+  const [sortOpen, setSortOpen] = useState(false);
   function submit(event: FormEvent) {
     event.preventDefault();
     onSearch();
@@ -113,36 +131,79 @@ export function ListToolbar({
   const selected = sortOptions.some(([value]) => value === sort) ? sort : sortOptions[0][0];
   return (
     <>
-      <form className="toolbar" onSubmit={submit}>
-        <label>Search
-          <input value={query} aria-label={searchLabel} placeholder={placeholder} onChange={(event) => onQuery(event.target.value)} />
-        </label>
-        <label>Sort
-          <select aria-label="Sort" value={selected} onChange={(event) => onSort(event.target.value)}>
-            {sortOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>
-        </label>
-        <button type="button" className="secondary" onClick={onOpenFilters}>Filters</button>
+      <form className={title ? "register-bar" : "register-bar register-bar-embedded"} onSubmit={submit}>
+        {title ? <Text role="pageTitle" className="register-bar-title">{title}</Text> : null}
+        <div className="register-bar-tools">
+          <label className="register-bar-search">
+            <span className="register-bar-search-icon" aria-hidden="true"><Icon name="search" /></span>
+            <span className="sr-only">{searchLabel}</span>
+            <input value={query} aria-label={searchLabel} placeholder={placeholder} onChange={(event) => onQuery(event.target.value)} />
+          </label>
+          <Menu open={sortOpen} onOpenChange={setSortOpen} label="Sort" icon={<Icon name="sort" />}>
+            {sortOptions.map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                role="menuitemradio"
+                aria-checked={selected === value}
+                className={selected === value ? "is-active" : undefined}
+                onClick={() => { onSort(value); setSortOpen(false); }}
+              >
+                {label}
+              </button>
+            ))}
+          </Menu>
+          <button
+            type="button"
+            className={filtered ? "register-bar-icon is-active" : "register-bar-icon"}
+            aria-label="Filters"
+            title="Filters"
+            onClick={() => { setSortOpen(false); onOpenFilters(); }}
+          >
+            <Icon name="filter" />
+          </button>
+        </div>
+        {actions ? <div className="register-bar-actions">{actions}</div> : null}
       </form>
-      <p className="filter-row">
-        <span role="status">{summary}</span>
-        {chips.map((chip) => (
-          <button key={chip.key} type="button" className="chip-button" onClick={() => onRemove(chip.key)}>{chip.label}</button>
-        ))}
-        {filtered ? <button type="button" className="quiet" onClick={onClear}>Clear filters</button> : null}
-      </p>
+      {summary || chips.length || filtered ? (
+        <p className="filter-row">
+          {summary ? <span role="status">{summary}</span> : null}
+          {chips.map((chip) => (
+            <button key={chip.key} type="button" className="chip-button" onClick={() => onRemove(chip.key)}>{chip.label}</button>
+          ))}
+          {filtered ? <button type="button" className="quiet" onClick={onClear}>Clear filters</button> : null}
+        </p>
+      ) : null}
     </>
   );
 }
 
-export function FilterActions({ onReset, onClose }: { onReset: () => void; onClose: () => void }) {
-  return (
-    <div className="dialog-actions span-2">
-      <button type="button" className="quiet" onClick={onReset}>Reset</button>
-      <button type="button" className="secondary" onClick={onClose}>Cancel</button>
-      <button type="submit">Apply</button>
-    </div>
-  );
+export { FilterActions } from "../kit/FilterActions";
+
+function pageItems(page: number, pages: number): Array<number | "gap"> {
+  if (pages <= 7) return Array.from({ length: pages }, (_, index) => index + 1);
+  const marks = new Set<number>([1, pages, page]);
+  for (let nearby = page - 1; nearby <= page + 1; nearby += 1) {
+    if (nearby >= 1 && nearby <= pages) marks.add(nearby);
+  }
+  if (page <= 3) {
+    marks.add(2);
+    marks.add(3);
+    marks.add(4);
+  }
+  if (page >= pages - 2) {
+    marks.add(pages - 3);
+    marks.add(pages - 2);
+    marks.add(pages - 1);
+  }
+  const ordered = [...marks].sort((left, right) => left - right);
+  const items: Array<number | "gap"> = [];
+  for (const value of ordered) {
+    const previous = items[items.length - 1];
+    if (typeof previous === "number" && value - previous > 1) items.push("gap");
+    items.push(value);
+  }
+  return items;
 }
 
 export function Pager({
@@ -161,12 +222,45 @@ export function Pager({
   onPage: (page: number) => void;
 }) {
   if (total === 0) return null;
+  const items = pageItems(page, pages);
   return (
-    <p className="pager">
-      <button type="button" className="quiet" disabled={page <= 1} onClick={() => onPage(page - 1)}>Previous</button>
-      <span>{from}–{to} of {total}</span>
-      <button type="button" className="quiet" disabled={page >= pages} onClick={() => onPage(page + 1)}>Next</button>
-    </p>
+    <nav className="pager" aria-label="Pagination">
+      <p className="pager-status">{from}–{to} of {total}</p>
+      <div className="pager-controls">
+        <button type="button" className="quiet pager-step is-edge" disabled={page <= 1} onClick={() => onPage(1)} aria-label="First page">
+          First
+        </button>
+        <button type="button" className="quiet pager-step" disabled={page <= 1} onClick={() => onPage(page - 1)}>
+          Previous
+        </button>
+        <div className="pager-pages" role="list">
+          {items.map((item, index) => (
+            item === "gap" ? (
+              <span key={`gap-${index}`} className="pager-gap" aria-hidden="true">…</span>
+            ) : (
+              <button
+                key={item}
+                type="button"
+                role="listitem"
+                className={item === page ? "pager-page is-current" : "pager-page quiet"}
+                aria-label={`Page ${item}`}
+                aria-current={item === page ? "page" : undefined}
+                disabled={item === page}
+                onClick={() => onPage(item)}
+              >
+                {item}
+              </button>
+            )
+          ))}
+        </div>
+        <button type="button" className="quiet pager-step" disabled={page >= pages} onClick={() => onPage(page + 1)}>
+          Next
+        </button>
+        <button type="button" className="quiet pager-step is-edge" disabled={page >= pages} onClick={() => onPage(pages)} aria-label="Last page">
+          Last
+        </button>
+      </div>
+    </nav>
   );
 }
 

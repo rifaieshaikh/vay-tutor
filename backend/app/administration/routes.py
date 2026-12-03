@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -293,6 +294,13 @@ class InstituteTimezone(BaseModel):
     timezone: str = Field(min_length=1)
 
 
+class InstituteAccent(BaseModel):
+    accent: str | None = None
+
+
+_ACCENT_HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
+
+
 @router.patch("/institute")
 async def update_institute_timezone(request: Request) -> dict:
     from pydantic import ValidationError
@@ -316,6 +324,23 @@ async def update_institute_timezone(request: Request) -> dict:
             raise AppError(422, "institute.timezone", "Choose a known timezone.", field="timezone") from None
         await db(request).institutes.update_one({"_id": user["institute_id"]}, {"$set": {"timezone": zone}})
         await write_audit(request, user, "institute.timezone", None, {"timezone": zone}, institute_resource(user))
+        return await public_institute(request, user["institute_id"])
+    if "accent" in payload:
+        try:
+            body = InstituteAccent.model_validate(payload)
+        except ValidationError as exc:
+            raise AppError(422, "institute.accent", "Choose a hex colour like #0f6e6b, or clear it.", field="accent") from exc
+        user = await current_user(request)
+        require(user, "grant.manage", institute_resource(user))
+        accent = body.accent.strip() if isinstance(body.accent, str) else None
+        if accent:
+            if not _ACCENT_HEX.fullmatch(accent):
+                raise AppError(422, "institute.accent", "Choose a hex colour like #0f6e6b, or clear it.", field="accent")
+            await db(request).institutes.update_one({"_id": user["institute_id"]}, {"$set": {"accent": accent.lower()}})
+            await write_audit(request, user, "institute.accent", None, {"accent": accent.lower()}, institute_resource(user))
+        else:
+            await db(request).institutes.update_one({"_id": user["institute_id"]}, {"$unset": {"accent": ""}})
+            await write_audit(request, user, "institute.accent", None, {"accent": None}, institute_resource(user))
         return await public_institute(request, user["institute_id"])
     try:
         place = PlaceBody.model_validate(payload)

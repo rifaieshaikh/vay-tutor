@@ -1,8 +1,10 @@
+/** Legacy marklist import UI — not linked from App routes; current exam import is `bundleImport` at `/ecr/import`. */
 import { FormEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { notify } from "../notify";
-import { Icon } from "../ui";
+import { askConfirm, Icon } from "../ui";
+import { WizardPage } from "../layouts/PageShells";
 
 type Student = {
   row: number;
@@ -777,7 +779,13 @@ export function ImportPage({ canUpload = true, examId = "" }: { canUpload?: bool
   async function removeHistory(item: HistoryItem) {
     const label = item.filename || "this import";
     if (item.state === "committed") return;
-    if (!window.confirm(`Delete ${label} from the import history?`)) return;
+    const ok = await askConfirm({
+      title: "Delete import?",
+      message: `Delete ${label} from the import history?`,
+      confirmLabel: "Delete",
+      destructive: true,
+    });
+    if (!ok) return;
     try {
       await api(`/api/v1/imports/${item.id}`, { method: "DELETE" });
       if (preview?.id === item.id) {
@@ -802,16 +810,17 @@ export function ImportPage({ canUpload = true, examId = "" }: { canUpload?: bool
   }, [preview]);
 
   return (
-    <section className="panel wide">
-      <div className="page-title">
-        <div>
-          <p className="eyebrow">Assessments</p>
-          <h1>{exam ? exam.title : "Import history"}</h1>
+    <WizardPage
+      eyebrow="Assessments"
+      title={exam ? exam.title : "Import history"}
+      lead={(
+        <>
           {exam ? <p className="page-lead">{exam.scope_label} · out of {exam.maximum} · {exam.exam_date}</p> : null}
           {stateFilter === "failed" ? <p className="page-lead">Failed imports.</p> : null}
-        </div>
-        {canUpload ? <button type="button" onClick={() => { setPreview(null); setStep(0); setError(""); setOpen(true); }}>{examId ? "Upload marklist" : "Import marklist"}</button> : null}
-      </div>
+        </>
+      )}
+      actions={canUpload ? <button type="button" onClick={() => { setPreview(null); setStep(0); setError(""); setOpen(true); }}>{examId ? "Upload marklist" : "Import marklist"}</button> : null}
+    >
       {stateFilter || branchFilter || courseFilter || batchFilter ? (
         <p className="filter-row">
           {stateFilter ? <button type="button" className="quiet" onClick={() => { const next = new URLSearchParams(params); next.delete("state"); setParams(next); }}>{stateFilter === "failed" ? "Failed" : stateFilter}</button> : null}
@@ -858,7 +867,9 @@ export function ImportPage({ canUpload = true, examId = "" }: { canUpload?: bool
           <div ref={dialogRef} className={preview && (step === 1 || step === 2 || step === 3 || step === 5) ? "modal sheet-view" : "modal"} role="dialog" aria-modal="true" aria-labelledby="import-title" tabIndex={-1}>
             <div className="modal-head">
               <h2 id="import-title">{preview?.filename || "Import marklist"}</h2>
-              <button type="button" className="text-button" onClick={closeWizard}>Close</button>
+              <button type="button" className="modal-close" aria-label="Close" title="Close" onClick={closeWizard}>
+                <Icon name="clear" />
+              </button>
             </div>
             <ol className="wizard">
               {STEPS.map((label, index) => (
@@ -1153,7 +1164,7 @@ export function ImportPage({ canUpload = true, examId = "" }: { canUpload?: bool
           </div>
         </div>
       ) : null}
-    </section>
+    </WizardPage>
   );
 }
 

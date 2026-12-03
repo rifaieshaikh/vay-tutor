@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { api } from "../../api";
 import { notify } from "../../notify";
-import { StudentDialog } from "../../ui";
+import { Button, StudentDialog } from "../../ui";
 import { WHATSAPP_STYLES, type WhatsappProfile } from "./types";
 
 const IMAGE_STYLES = new Set(["image", "image_then_text", "text_then_image"]);
@@ -252,12 +252,12 @@ export function WhatsappProfileEditor() {
           </label>
         </div>
         <div className="actions">
-          <button type="button" className="button ghost" onClick={runPreview} disabled={previewing}>
-            {previewing ? "Previewing…" : "Preview"}
-          </button>
-          <button type="submit" className="button" disabled={saving}>
-            {saving ? "Saving…" : "Save template"}
-          </button>
+          <Button variant="secondary" type="button" onClick={runPreview} pending={previewing} pendingLabel="Previewing…">
+            Preview
+          </Button>
+          <Button type="submit" pending={saving} pendingLabel="Saving…">
+            Save template
+          </Button>
         </div>
       </form>
 

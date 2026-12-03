@@ -554,6 +554,26 @@ async def _subject_item(database, syllabus: dict, subject: dict, types: list[dic
     return row, True
 
 
+def _ancestor_subject_id(item: dict, by_id: dict[str, dict]) -> str | None:
+    """Subject id from this item's own link or the nearest linked ancestor."""
+    cursor: dict | None = item
+    seen: set[str] = set()
+    while cursor:
+        item_id = cursor.get("_id") or cursor.get("id")
+        if item_id in seen:
+            break
+        if item_id:
+            seen.add(item_id)
+        link = cursor.get("link") or {}
+        if link.get("kind") == "subject" and link.get("id"):
+            return link["id"]
+        if link.get("subject_id"):
+            return link["subject_id"]
+        parent_id = cursor.get("parent_id")
+        cursor = by_id.get(parent_id) if parent_id else None
+    return None
+
+
 async def _make_link(request: Request, user: dict, subject: dict, kind: dict, title: str, syllabus: dict) -> dict:
     database = db(request)
     institute_id = user["institute_id"]
@@ -596,6 +616,46 @@ async def _make_link(request: Request, user: dict, subject: dict, kind: dict, ti
         {"institute_id": institute_id, "course_id": subject.get("course_id"), "subject_id": subject["_id"]},
     )
     return link
+
+
+async def _link_item_to_curriculum(
+    request: Request, user: dict, syllabus: dict, item: dict, rows: list[dict], kinds: list[dict]
+) -> dict | None:
+    """Attach a curriculum link when the item sits under a linked subject and has a known kind."""
+    if item.get("link") or item.get("type_key") == "subject":
+        return item.get("link")
+    by_id = {row["_id"]: row for row in rows}
+    subject_id = _ancestor_subject_id(item, by_id)
+    if not subject_id:
+        return None
+    kind = active_kind(kinds, item.get("type_key") or "")
+    if kind is None:
+        return None
+    subject = await _subject_in_course(db(request), user["institute_id"], syllabus["course_id"], subject_id)
+    try:
+        link = await _make_link(request, user, subject, kind, item.get("title") or "Untitled", syllabus)
+    except AppError as reason:
+        if reason.code == "syllabus.exists":
+            return None
+        raise
+    await db(request).syllabus_items.update_one({"_id": item["_id"]}, {"$set": {"link": link}})
+    item["link"] = link
+    return link
+
+
+async def _link_unlinked_draft(
+    request: Request, user: dict, syllabus: dict, rows: list[dict]
+) -> int:
+    """Link outline-only chapters/units/papers that already sit under a linked subject."""
+    institute = await db(request).institutes.find_one({"_id": user["institute_id"]})
+    kinds = public_kinds((institute or {}).get("curriculum_kinds"))
+    linked = 0
+    for row in rows:
+        if row.get("link") or row.get("type_key") == "subject":
+            continue
+        if await _link_item_to_curriculum(request, user, syllabus, row, rows, kinds):
+            linked += 1
+    return linked
 
 
 @router.get("/courses/{course_id}/syllabus")
@@ -702,17 +762,23 @@ async def add_syllabus_item(request: Request, course_id: str, body: ItemBody) ->
     type_def = _active_type(types, body.type_key)
     fields = _apply_fields(type_def, {}, body.fields or {})
     subject = None
-    if body.ensure_link and not body.subject_id:
-        raise AppError(422, "syllabus.subject", "Choose a subject to link this item to.", field="subject_id")
-    if body.subject_id:
-        subject = await _subject_in_course(database, user["institute_id"], course_id, body.subject_id)
     parent = None
     types_changed = False
     if body.parent_id:
         parent = await database.syllabus_items.find_one({"_id": body.parent_id, "course_id": course_id})
         if parent is None:
             raise AppError(422, "syllabus.parent", "Choose a parent in this course.", field="parent_id")
-    elif subject is not None and body.type_key != "subject":
+    rows = await database.syllabus_items.find({"course_id": course_id}).to_list(length=_LIMIT)
+    by_id = {row["_id"]: row for row in rows}
+    if parent is not None:
+        by_id[parent["_id"]] = parent
+    inferred_subject_id = _ancestor_subject_id(parent, by_id) if parent else None
+    subject_id = body.subject_id or (inferred_subject_id if body.ensure_link else None)
+    if body.ensure_link and not subject_id:
+        raise AppError(422, "syllabus.subject", "Choose a subject to link this item to.", field="subject_id")
+    if subject_id:
+        subject = await _subject_in_course(database, user["institute_id"], course_id, subject_id)
+    if parent is None and subject is not None and body.type_key != "subject":
         parent, types_changed = await _subject_item(database, syllabus, subject, types)
     _check_place(types, body.type_key, parent)
     link = None
@@ -880,10 +946,10 @@ async def delete_syllabus_item(request: Request, item_id: str, cascade: bool = F
     return {"id": item_id, "removed": len(doomed), "revision": revision}
 
 
-async def _publish(database, syllabus: dict, user_id: str | None) -> dict:
+async def _publish(database, syllabus: dict, user_id: str | None, rows: list[dict] | None = None) -> dict:
     """Copy the draft into the published snapshot. Every subject root must be linked first."""
     course_id = syllabus["course_id"]
-    rows = await database.syllabus_items.find({"course_id": course_id}).to_list(length=_LIMIT)
+    rows = rows if rows is not None else await database.syllabus_items.find({"course_id": course_id}).to_list(length=_LIMIT)
     if any(row["type_key"] == "subject" and (row.get("link") or {}).get("kind") != "subject" for row in rows):
         raise AppError(
             422, "syllabus.subject_unlinked",
@@ -910,15 +976,47 @@ async def publish_syllabus(request: Request, course_id: str) -> dict:
     database = db(request)
     await _editable_course(database, user, course_id)
     syllabus = await ensure_course_syllabus(database, user["institute_id"], course_id)
-    snapshot = await _publish(database, syllabus, user["_id"])
+    rows = await database.syllabus_items.find({"course_id": course_id}).to_list(length=_LIMIT)
+    linked = await _link_unlinked_draft(request, user, syllabus, rows)
+    snapshot = await _publish(database, syllabus, user["_id"], rows)
     await _audit(request, user, "syllabus.publish", course_id, {
-        "draft_revision": snapshot["draft_revision"], "items": len(snapshot["items"]),
+        "draft_revision": snapshot["draft_revision"],
+        "items": len(snapshot["items"]),
+        "linked": linked,
     })
     return {
         "published_at": snapshot["at"],
         "draft_revision": snapshot["draft_revision"],
         "items": len(snapshot["items"]),
+        "linked": linked,
     }
+
+
+@router.post("/syllabus/items/{item_id}/link")
+async def link_syllabus_item(request: Request, item_id: str) -> dict:
+    """Attach an unlinked outline item to the course curriculum under its subject."""
+    user = await current_user(request)
+    database = db(request)
+    item = await _item_row(database, user["institute_id"], item_id)
+    course_id = item["course_id"]
+    await _editable_course(database, user, course_id)
+    if item.get("link"):
+        return {"id": item_id, "link": item["link"], "revision": int((await database.syllabi.find_one({"course_id": course_id}) or {}).get("revision") or 0)}
+    if item.get("type_key") == "subject":
+        raise AppError(422, "syllabus.subject", "Subjects must be linked to a course subject when they are created.")
+    syllabus = await ensure_course_syllabus(database, user["institute_id"], course_id)
+    rows = await database.syllabus_items.find({"course_id": course_id}).to_list(length=_LIMIT)
+    institute = await database.institutes.find_one({"_id": user["institute_id"]})
+    kinds = public_kinds((institute or {}).get("curriculum_kinds"))
+    link = await _link_item_to_curriculum(request, user, syllabus, item, rows, kinds)
+    if link is None:
+        raise AppError(
+            422, "syllabus.unlinked",
+            "Place this item under a linked subject, or use a curriculum type, before linking it.",
+        )
+    revision = await _bump(database, course_id)
+    await _audit(request, user, "syllabus.item_link", course_id, {"id": item_id, "link": link})
+    return {"id": item_id, "link": link, "revision": revision}
 
 
 async def _import_missing(database, institute_id: str, course_id: str, syllabus: dict) -> tuple[int, int]:

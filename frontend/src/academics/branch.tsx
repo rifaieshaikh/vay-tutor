@@ -1,12 +1,13 @@
-import { ChangeEvent, FormEvent, useEffect, useState } from "react";
+import { ChangeEvent, FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { api, Session } from "../api";
 import { notify } from "../notify";
-import { formatDisplayDate } from "../format";
 import { useRecordLabel } from "../orientation";
-import { Place, PlaceFacts } from "./catalog";
-import { batchState, intakeLabel } from "./lists";
-import { moveTab, StudentDialog } from "../ui";
+import { hasPlaceDetails, Place, PlaceFacts } from "./catalog";
+import { batchState, dateRange, intakeLabel } from "./lists";
+import { safeAcademicReturn } from "../students";
+import { courseStatus, Icon, Menu, moveTab, RegisterCard, RegisterCardGrid, StudentDialog } from "../ui";
+import { RecordPage } from "../layouts/PageShells";
 
 type Batch = { id: string; name: string; started_on: string | null; ended_on: string | null; timings: string | null; session_key?: string | null; archived: boolean; closed?: boolean };
 type CourseOffer = { id: string; name: string; batches: Batch[] };
@@ -17,11 +18,13 @@ const BRANCH_SECTIONS = ["overview", "courses", "batches", "students"] as const;
 type BranchSection = (typeof BRANCH_SECTIONS)[number];
 
 export function BranchPage({ session }: { session: Session }) {
+  const coursesViewportRef = useRef<HTMLDivElement>(null);
   const { branchId = "" } = useParams();
   const [params, setParams] = useSearchParams();
   const [branch, setBranch] = useState<BranchRecord | null>(null);
   const [courses, setCourses] = useState<CourseOption[]>([]);
   const [editing, setEditing] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
   const [offering, setOffering] = useState(false);
   const [addingFor, setAddingFor] = useState<CourseOffer | null>(null);
   const [error, setError] = useState("");
@@ -57,6 +60,11 @@ export function BranchPage({ session }: { session: Session }) {
   const offered = new Set(branch.courses.map((course) => course.id));
   const available = courses.filter((course) => !offered.has(course.id)).sort((left, right) => left.name.localeCompare(right.name));
   const batches = branch.courses.flatMap((course) => course.batches.map((row) => ({ ...row, course })));
+  const activeBatches = batches.filter((row) => !row.archived && !row.closed);
+  const closedBatches = batches.filter((row) => row.archived || row.closed);
+  const placeReady = hasPlaceDetails(branch);
+  const listBack = safeAcademicReturn(params.get("returnTo")) || "/institute";
+  const listBackLabel = listBack.startsWith("/batches") ? "← Batches" : "← Branches";
 
   function chooseSection(next: BranchSection) {
     const query = new URLSearchParams(params);
@@ -65,50 +73,233 @@ export function BranchPage({ session }: { session: Session }) {
     setParams(query);
   }
 
+  const summaryCards = [
+    {
+      key: "courses",
+      label: "Courses",
+      count: branch.courses.length,
+      hint: branch.courses.length ? "Offered here" : "None offered yet",
+      section: "courses" as const,
+      attention: branch.courses.length === 0,
+    },
+    {
+      key: "active",
+      label: "Active batches",
+      count: activeBatches.length,
+      hint: closedBatches.length ? `${closedBatches.length} closed or archived` : "Open cohorts",
+      section: "batches" as const,
+      attention: false,
+    },
+    {
+      key: "students",
+      label: "Students",
+      count: branch.student_count,
+      hint: "Authorized enrollments",
+      section: "students" as const,
+      attention: false,
+    },
+    {
+      key: "place",
+      label: "Place details",
+      count: placeReady ? "Set" : "—",
+      hint: placeReady ? "Address and contact" : "Not recorded yet",
+      section: "overview" as const,
+      attention: !placeReady,
+    },
+  ];
+
   return (
-    <section className="panel wide">
-      <p className="meta"><Link to="/institute">Institute</Link></p>
-      <div className="title-row">
-        <div>
-          <p className="eyebrow">Branch</p>
-          <h1>{branch.name}</h1>
-          <p className="meta">{branch.archived ? "Archived" : "Active"}</p>
-        </div>
-        <div className="row-actions">
-          {canCorrect ? <button type="button" onClick={() => setEditing(true)}>Edit branch</button> : null}
-          <Link to={`/views?level=branch&branch_id=${branch.id}`}>View performance</Link>
-        </div>
-      </div>
+    <RecordPage
+      eyebrow="Branch"
+      title={branch.name}
+      status={courseStatus(branch)}
+      lead={(
+        <p className="meta">
+          {[
+            `${branch.courses.length} ${branch.courses.length === 1 ? "course" : "courses"}`,
+            `${activeBatches.length} active ${activeBatches.length === 1 ? "batch" : "batches"}`,
+            `${branch.student_count} ${branch.student_count === 1 ? "student" : "students"}`,
+          ].join(" · ")}
+        </p>
+      )}
+      back={<Link className="quiet back-link" to={listBack}>{listBackLabel}</Link>}
+      summary={(
+        <ul className="overview-metric-grid batch-summary-cards" aria-label="Branch summary">
+          {summaryCards.map((card) => (
+            <li key={card.key}>
+              <button
+                type="button"
+                className={`overview-metric-card${card.attention ? " is-attention" : ""}${section === card.section ? " is-selected" : ""}`}
+                onClick={() => chooseSection(card.section)}
+              >
+                <span className="overview-metric-label">{card.label}</span>
+                <strong className="overview-metric-count">{card.count}</strong>
+                <span className="overview-metric-hint">{card.hint}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      tabs={(
+        <nav className="page-tabs" role="tablist" aria-label="Branch" onKeyDown={(event) => moveTab(event, BRANCH_SECTIONS, section, chooseSection)}>
+          <button type="button" role="tab" aria-selected={section === "overview"} onClick={() => chooseSection("overview")}>Overview</button>
+          <button type="button" role="tab" aria-selected={section === "courses"} onClick={() => chooseSection("courses")}>
+            Courses · {branch.courses.length}
+          </button>
+          <button type="button" role="tab" aria-selected={section === "batches"} onClick={() => chooseSection("batches")}>
+            Batches · {batches.length}
+          </button>
+          <button type="button" role="tab" aria-selected={section === "students"} onClick={() => chooseSection("students")}>
+            Students · {branch.student_count}
+          </button>
+        </nav>
+      )}
+      menu={(
+        <Menu open={actionsOpen} onOpenChange={setActionsOpen} label="Actions" variant="actions" align="end" actions>
+          {canCorrect ? (
+            <button type="button" role="menuitem" onClick={() => { setActionsOpen(false); setEditing(true); }}>
+              <Icon name="edit" />
+              <span className="register-bar-action-copy">
+                <strong>Edit branch</strong>
+                <span>Name, place, and archive</span>
+              </span>
+            </button>
+          ) : null}
+          {canCorrect ? (
+            <button type="button" role="menuitem" onClick={() => { setActionsOpen(false); setOffering(true); }}>
+              <Icon name="add" />
+              <span className="register-bar-action-copy">
+                <strong>Offer a course</strong>
+                <span>Add a course at this branch</span>
+              </span>
+            </button>
+          ) : null}
+          <Link role="menuitem" to={`/views?level=branch&branch_id=${branch.id}`} onClick={() => setActionsOpen(false)}>
+            <Icon name="view" />
+            <span className="register-bar-action-copy">
+              <strong>View performance</strong>
+              <span>Academic view for this branch</span>
+            </span>
+          </Link>
+          <Link role="menuitem" to={`/students?branch_id=${branch.id}`} onClick={() => setActionsOpen(false)}>
+            <Icon name="view" />
+            <span className="register-bar-action-copy">
+              <strong>Open students</strong>
+              <span>Directory filtered to this branch</span>
+            </span>
+          </Link>
+        </Menu>
+      )}
+    >
       {error ? <p className="error" role="alert">{error}</p> : null}
-      <div className="page-tabs" role="tablist" aria-label="Branch" onKeyDown={(event) => moveTab(event, BRANCH_SECTIONS, section, chooseSection)}>
-        <button type="button" role="tab" aria-selected={section === "overview"} onClick={() => chooseSection("overview")}>Overview</button>
-        <button type="button" role="tab" aria-selected={section === "courses"} onClick={() => chooseSection("courses")}>Courses</button>
-        <button type="button" role="tab" aria-selected={section === "batches"} onClick={() => chooseSection("batches")}>Batches</button>
-        <button type="button" role="tab" aria-selected={section === "students"} onClick={() => chooseSection("students")}>Students</button>
-      </div>
-      {section === "overview" ? <PlaceFacts values={branch} /> : null}
+      {section === "overview" ? (
+        <>
+          <ul className="overview-metric-grid branch-overview-cards" aria-label="Branch numbers">
+            {([
+              {
+                key: "courses",
+                label: "Courses",
+                count: branch.courses.length,
+                hint: available.length ? `${available.length} more can be offered` : "All catalog courses offered",
+                section: "courses" as const,
+              },
+              {
+                key: "active",
+                label: "Active batches",
+                count: activeBatches.length,
+                hint: closedBatches.length ? `${closedBatches.length} closed or archived` : "Open cohorts",
+                section: "batches" as const,
+              },
+              {
+                key: "students",
+                label: "Students",
+                count: branch.student_count,
+                hint: "Authorized enrollments",
+                section: "students" as const,
+              },
+              {
+                key: "closed",
+                label: "Closed batches",
+                count: closedBatches.length,
+                hint: closedBatches.length ? "No longer taking enrollments" : "None closed",
+                section: "batches" as const,
+              },
+            ]).map((card) => (
+              <li key={card.key}>
+                <button type="button" className="overview-metric-card" onClick={() => chooseSection(card.section)}>
+                  <span className="overview-metric-label">{card.label}</span>
+                  <strong className="overview-metric-count">{card.count}</strong>
+                  <span className="overview-metric-hint">{card.hint}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <div className="title-row">
+            <h2>Place and contact</h2>
+            {canCorrect ? <button type="button" className="quiet" onClick={() => setEditing(true)}>Edit details</button> : null}
+          </div>
+          {placeReady ? (
+            <PlaceFacts values={branch} />
+          ) : (
+            <p className="meta">
+              Address and contact are not recorded yet.
+              {canCorrect ? " Use Edit details to add them." : ""}
+            </p>
+          )}
+        </>
+      ) : null}
       {section === "courses" ? (
         <>
-          {canCorrect ? <button type="button" onClick={() => setOffering(true)}>Offer a course</button> : null}
-          {branch.courses.length === 0 ? <p>This branch does not offer a course yet.</p> : (
-            <ul>
-              {branch.courses.map((course) => (
-                <li key={course.id}>
-                  <Link to={`/courses/${course.id}`}>{course.name}</Link>
-                  {canCorrect ? <button type="button" className="quiet" onClick={() => setAddingFor(course)}>Add batch</button> : null}
-                </li>
-              ))}
-            </ul>
+          {branch.courses.length === 0 ? (
+            <p>
+              This branch does not offer a course yet.
+              {canCorrect ? " Offer a course from Actions." : ""}
+            </p>
+          ) : (
+            <RegisterCardGrid viewportRef={coursesViewportRef} empty={branch.courses.length === 0}>
+              {branch.courses.map((course) => {
+                const courseActive = course.batches.filter((row) => !row.archived && !row.closed).length;
+                return (
+                  <li key={course.id}>
+                    <RegisterCard
+                      to={`/courses/${course.id}`}
+                      tone="open"
+                      status={`${course.batches.length} batch${course.batches.length === 1 ? "" : "es"}`}
+                      title={course.name}
+                      line={courseActive ? `${courseActive} active` : "No active batches"}
+                      footer={canCorrect ? (
+                        <button
+                          type="button"
+                          className="quiet"
+                          onClick={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            setAddingFor(course);
+                          }}
+                        >
+                          Add batch
+                        </button>
+                      ) : undefined}
+                    />
+                  </li>
+                );
+              })}
+            </RegisterCardGrid>
           )}
         </>
       ) : null}
       {section === "batches" ? <BranchBatchList branchId={branch.id} branchName={branch.name} batches={batches} /> : null}
       {section === "students" ? (
-        <p>
-          {branch.student_count} authorized {branch.student_count === 1 ? "student has" : "students have"} an enrollment at this branch. Archived students are not included.
-          {" "}
-          <Link to={`/students?branch_id=${branch.id}`}>Open the student list</Link>
-        </p>
+        <div className="branch-students-panel">
+          <p>
+            {branch.student_count} authorized {branch.student_count === 1 ? "student has" : "students have"} an enrollment at this branch.
+            Archived students are not included.
+          </p>
+          <div className="row-actions">
+            <Link className="button" to={`/students?branch_id=${branch.id}`}>Open student directory</Link>
+            <Link className="quiet" to={`/views?level=branch&branch_id=${branch.id}`}>View performance</Link>
+          </div>
+        </div>
       ) : null}
       {editing ? (
         <BranchEditor branch={branch} onClose={() => setEditing(false)} onSaved={async () => { notify(`Saved ${branch.name}.`); setEditing(false); await load(); }} />
@@ -130,15 +321,16 @@ export function BranchPage({ session }: { session: Session }) {
       {addingFor ? (
         <BranchBatchForm branchId={branch.id} course={addingFor} onClose={() => setAddingFor(null)} onSaved={async () => { notify(`Added a batch to ${addingFor.name}.`); setAddingFor(null); await load(); }} />
       ) : null}
-    </section>
+    </RecordPage>
   );
 }
 
-function BranchBatchList({ branchId, branchName, batches }: {
+function BranchBatchList({ branchId, batches }: {
   branchId: string;
   branchName: string;
   batches: Array<Batch & { course: CourseOffer }>;
 }) {
+  const viewportRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
   const [intake, setIntake] = useState("");
@@ -174,35 +366,29 @@ function BranchBatchList({ branchId, branchName, batches }: {
         </label>
       </form>
       {batches.length === 0 ? <p>No batches yet.</p> : shown.length === 0 ? <p>No batches match.</p> : (
-        <div className="table-wrap">
-          <table className="people-table">
-            <caption className="sr-only">Batches at {branchName}.</caption>
-            <thead>
-              <tr>
-                <th>Batch</th>
-                <th>Course</th>
-                <th>Intake</th>
-                <th>Start</th>
-                <th>End</th>
-                <th>Schedule</th>
-                <th>State</th>
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((row) => (
-                <tr key={row.id}>
-                  <td><Link to={`/batches/${row.id}?returnTo=${encodeURIComponent(`/institute/branches/${branchId}?section=batches`)}`}>{row.name}</Link></td>
-                  <td><Link to={`/courses/${row.course.id}`}>{row.course.name}</Link></td>
-                  <td>{intakeLabel(row.session_key)}</td>
-                  <td>{formatDisplayDate(row.started_on)}</td>
-                  <td>{formatDisplayDate(row.ended_on)}</td>
-                  <td>{row.timings || "Not recorded"}</td>
-                  <td>{batchState(row)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <RegisterCardGrid viewportRef={viewportRef} empty={shown.length === 0}>
+          {shown.map((row) => {
+            const intake = intakeLabel(row.session_key);
+            const intakeShown = intake && intake !== "Not recorded" ? intake : "";
+            const dates = dateRange(row.started_on, row.ended_on);
+            const line = [row.course.name, row.timings].filter(Boolean).join(" · ");
+            const batchReturn = encodeURIComponent(`/institute/branches/${branchId}?section=batches`);
+            const tone = row.archived ? "closed" : row.closed ? "historical" : "active";
+            return (
+              <li key={row.id}>
+                <RegisterCard
+                  to={`/batches/${row.id}?returnTo=${batchReturn}`}
+                  tone={tone}
+                  status={batchState(row)}
+                  title={row.name}
+                  line={line || undefined}
+                  meta={intakeShown || undefined}
+                  footer={dates || undefined}
+                />
+              </li>
+            );
+          })}
+        </RegisterCardGrid>
       )}
     </>
   );

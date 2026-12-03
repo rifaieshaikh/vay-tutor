@@ -89,7 +89,11 @@ These stay: follow-up and open-admission filter leads, failed-import lead, draft
 
 **Forms.** Labels are visible. Required is expressed by the control and by the error, not by a placeholder. A failed save keeps every entered value. The field error sits with the field. One error summary is allowed at the top when several fields fail. The first invalid field is focused.
 
-**Unsaved changes.** `confirmDiscard` asks “Discard the unsaved changes?”. `StudentDialog` asks on Close, backdrop, and Escape when `dirty` is set. Cancel in the footer calls `confirmDiscard` before close. The same question covers sidebar navigation, in-app links, and browser refresh. One guard handles all of them. Phase 3 wires it for admissions; score editing uses that same guard rather than a second one. A successful save clears the dirty flag before navigating.
+**Unsaved changes.** `requestDiscard` (and sync `confirmDiscard`) asks “Discard the unsaved changes?” via the shared confirm host. `StudentDialog` asks on Close, backdrop, and Escape when `dirty` is set. Cancel in the footer awaits `requestDiscard` before close. The same question covers sidebar navigation, in-app links, and browser refresh. One guard handles all of them. Destructive actions use `askConfirm`. A successful save clears the dirty flag before navigating.
+
+**Shells and theme.** List pages use `RegisterPage`, records use `RecordPage`, multi-step imports use `WizardPage`, settings use `SettingsLayout`, and sign-in/setup use `AuthLayout` from `layouts/PageShells`. Controls come from `src/kit` (re-exported by `ui.tsx`). Theme mode is per device (Settings → Preferences); institute accent is shared and ignored under high contrast.
+
+**Verification aids.** Filter/API matrix notes: [ui-34-filter-matrix.md](ui-34-filter-matrix.md). Navigation/a11y checklist: [ui-35-a11y-checklist.md](ui-35-a11y-checklist.md). Staff workflow runbook: [ui-36-staff-runbook.md](ui-36-staff-runbook.md).
 
 **Submit.** The primary button disables on submit and shows the pending label. A second click does not send a second request. Success uses the existing notice and moves to the next record from the journey. Failure leaves the form in place and announces the error.
 

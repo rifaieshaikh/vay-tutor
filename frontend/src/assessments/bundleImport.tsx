@@ -1,9 +1,10 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api";
-import { ExamType, useExamTypes } from "../academics/kinds";
+import { ExamType, addCourseExamType, useCourseExamTypes, useExamTypes } from "../academics/kinds";
 import { SyllabusCoverageField, publishedSyllabusOptions, useRootChildConfirm, usePublishedCoverage } from "../academics/syllabus";
-import { MultiSelect, StudentDialog } from "../ui";
+import { askConfirm, ImportImpactPanel, ImportStageNav, MultiSelect, StudentDialog } from "../ui";
+import { WizardPage } from "../layouts/PageShells";
 
 type BatchRow = {
   id: string;
@@ -23,6 +24,7 @@ type Student = {
   row: number;
   display_name: string;
   score: number | null;
+  before_score?: number | null;
   status: string;
   change?: string;
   match?: string;
@@ -95,7 +97,6 @@ type Draft = {
   rosterReason: string;
 };
 
-const STEPS = ["File", "Marks", "Confirm", "Results"];
 const STATUS_LABEL: Record<string, string> = {
   needs_resolution: "Needs review",
   ready: "Ready",
@@ -106,12 +107,14 @@ const ASIDE_HISTORY_LIMIT = 4;
 
 export function BundleImportPage() {
   const [params] = useSearchParams();
-  const loadedTypes = useExamTypes();
-  const [addedTypes, setAddedTypes] = useState<ExamType[]>([]);
-  const examTypes = [...loadedTypes, ...addedTypes.filter((item) => !loadedTypes.some((known) => known.key === item.key))];
   const [batches, setBatches] = useState<BatchRow[]>([]);
   const [branchId, setBranchId] = useState("");
   const [courseId, setCourseId] = useState("");
+  const instituteTypes = useExamTypes();
+  const { types: courseTypes, reload: reloadCourseTypes } = useCourseExamTypes(courseId);
+  const [addedTypes, setAddedTypes] = useState<ExamType[]>([]);
+  const loadedTypes = courseId ? courseTypes : instituteTypes;
+  const examTypes = [...loadedTypes, ...addedTypes.filter((item) => !loadedTypes.some((known) => known.key === item.key))];
   const [preview, setPreview] = useState<Preview | null>(null);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [marks, setMarks] = useState<Record<string, { name: string; score: string; batchId: string; reason: string }>>({});
@@ -127,6 +130,33 @@ export function BundleImportPage() {
   const [attempted, setAttempted] = useState<Record<string, boolean>>({});
   const [focusMark, setFocusMark] = useState<{ sheetId: string; row: number } | null>(null);
   const seeded = useRef(false);
+  const seededExam = useRef(false);
+  const examContextId = params.get("exam_id") || "";
+  const [examContext, setExamContext] = useState<{ id: string; title: string; exam_date: string; course_id: string; batch_ids: string[]; batches: { id: string; name: string }[] } | null>(null);
+  const [examContextError, setExamContextError] = useState("");
+
+  useEffect(() => {
+    setExamContext(null);
+    setExamContextError("");
+    seededExam.current = false;
+    if (!examContextId) return;
+    let cancelled = false;
+    api<{ id: string; title: string; exam_date: string; course_id: string; batch_ids: string[]; batches: { id: string; name: string }[] }>(`/api/v1/exams/${examContextId}`)
+      .then((body) => { if (!cancelled) setExamContext(body); })
+      .catch((reason) => { if (!cancelled) setExamContextError(reason instanceof Error ? reason.message : "That exam could not be loaded."); });
+    return () => { cancelled = true; };
+  }, [examContextId]);
+
+  useEffect(() => {
+    if (seededExam.current || !examContext || batches.length === 0) return;
+    seededExam.current = true;
+    const row = batches.find((item) => item.course_id === examContext.course_id && examContext.batch_ids.includes(item.id))
+      || batches.find((item) => item.course_id === examContext.course_id);
+    if (row) {
+      if (!params.get("branch_id")) setBranchId(row.branch_id);
+      if (!params.get("course_id")) setCourseId(row.course_id);
+    }
+  }, [examContext, batches, params]);
 
   useEffect(() => {
     api<{ items: BatchRow[] }>("/api/v1/exams/batches")
@@ -216,7 +246,13 @@ export function BundleImportPage() {
   }
 
   async function removeHistory(item: HistoryItem) {
-    if (!window.confirm(`Delete ${item.filename} from the import history?`)) return;
+    const ok = await askConfirm({
+      title: "Delete import?",
+      message: `Delete ${item.filename} from the import history?`,
+      confirmLabel: "Delete",
+      destructive: true,
+    });
+    if (!ok) return;
     try {
       await api(`/api/v1/imports/${item.id}`, { method: "DELETE" });
       if (preview?.id === item.id) {
@@ -230,8 +266,11 @@ export function BundleImportPage() {
   }
 
   async function addExamType(sheetIdForType: string, label: string) {
-    const created = await api<{ key: string; label: string; part_heading?: string }>("/api/v1/exam-types", { method: "POST", body: JSON.stringify({ label }) });
-    setAddedTypes((current) => [...current, { key: created.key, label: created.label, archived: false, part_heading: created.part_heading || "Part" }]);
+    const course = preview?.context?.course_id || courseId;
+    if (!course) throw new Error("Choose a course before adding an exam type.");
+    const created = await addCourseExamType(course, label);
+    setAddedTypes((current) => [...current, created]);
+    reloadCourseTypes();
     updateDraft(setDrafts, sheetIdForType, { examType: created.key, useExamId: "" });
     setDialog(null);
   }
@@ -402,35 +441,41 @@ export function BundleImportPage() {
   const subjects = preview?.context?.subjects || [];
 
   return (
-    <section className={`panel wide import-exams${step === 0 ? " import-exams-start" : ""}`}>
-      <div className="page-title">
-        <div>
-          <h1>Import exams</h1>
-          {step === 0 ? (
-            <p className="page-lead">Choose the branch, course, and workbook to start.</p>
-          ) : (
-            <p className="page-lead">Step {step + 1} of {STEPS.length} · {STEPS[step]}{preview ? ` · ${preview.filename}` : ""}</p>
-          )}
-        </div>
-        <div className="actions">
-          <Link className="button" to="/ecr">Back to ECR</Link>
-        </div>
-      </div>
-      {step > 0 ? (
-        <nav className="wizard wizard-steps" aria-label="Import steps">
-          <ol>
-            {STEPS.map((label, index) => (
-              <li key={label}>
-                <button type="button" aria-current={step === index ? "step" : undefined} disabled={index > 0 && !preview} onClick={() => (index > step && preview ? void saveDrafts(index) : setStep(index))}>
-                  <span className="wizard-index">{index + 1}</span>
-                  {label}
-                </button>
-              </li>
-            ))}
-          </ol>
-        </nav>
+    <WizardPage
+      className={`import-exams${step === 0 ? " import-exams-start" : ""}`}
+      title="Import exams"
+      lead={step === 0 ? (
+        <p className="page-lead">Choose the branch, course, and workbook to start.</p>
+      ) : (
+        <p className="page-lead">
+          {step < 3 ? `Step ${step + 1} of 4 · ` : "Complete · "}
+          {step < 3 ? (["Upload", "Match", "Resolve", "Review"][step] ?? "") : "Saved"}
+          {preview ? ` · ${preview.filename}` : ""}
+        </p>
+      )}
+      actions={<Link className="button quiet" to="/ecr">Back to exam register</Link>}
+    >
+      {step > 0 && step < 4 ? (
+        <ImportStageNav
+          step={Math.min(step, 3)}
+          canGoTo={(index) => index === 0 || Boolean(preview)}
+          onStep={(index) => {
+            if (index > step && preview) void saveDrafts(index);
+            else setStep(index);
+          }}
+        />
       ) : null}
       {error ? <p className="error" role="alert">{error}</p> : null}
+      {examContextId && step === 0 ? (
+        examContextError ? (
+          <p className="error" role="alert">Exam context unavailable: {examContextError} You can still import into any course below.</p>
+        ) : examContext ? (
+          <p className="meta" role="status">
+            Importing for exam: {examContext.title}{examContext.exam_date ? ` (${examContext.exam_date})` : ""}
+            {examContext.batches.length ? ` · ${examContext.batches.map((item) => item.name).join(", ")}` : ""}. Branch and course are chosen to match; the workbook decides which exams are updated.
+          </p>
+        ) : <p className="meta" role="status">Loading exam…</p>
+      ) : null}
       {step === 0 ? (
         <div className="import-start">
           <div className="import-file">
@@ -692,10 +737,23 @@ export function BundleImportPage() {
       {step === 2 && preview ? (
         <div className="stack">
           <p>{preview.filename}</p>
-          <Counts totals={preview.totals} />
-          {preview.sheets.some((item) => item.included && item.cover_roster) ? (
-            <p>Students who are not on a sheet that applies to everyone are marked absent. A saved score for someone left off that sheet is replaced.</p>
-          ) : null}
+          <ImportImpactPanel
+            title="Exam import impact"
+            people={{
+              created: preview.totals.planned?.students?.insert,
+              updated: 0,
+              unchanged: preview.totals.planned?.students?.unchanged,
+            }}
+            results={preview.totals.planned}
+          >
+            {preview.sheets.some((item) => item.included && item.cover_roster) ? (
+              <p className="meta">
+                Sheets that cover the full roster mark students missing from the file absent. A previously saved score for
+                someone left off the sheet will be replaced.
+              </p>
+            ) : null}
+            <ScoreChangePreview sheets={preview.sheets} drafts={drafts} />
+          </ImportImpactPanel>
           {(preview.totals.updates || 0) > 0 ? (
             <label>
               <input type="checkbox" checked={confirmUpdates} onChange={(event) => setConfirmUpdates(event.target.checked)} /> Confirm updates to marks already saved
@@ -715,10 +773,10 @@ export function BundleImportPage() {
               <li key={`${item.name}-${item.exam_id || item.status}`}>{item.name}: {item.status}{item.created ? ", new exam" : ""}</li>
             ))}
           </ul>
-          <Link className="button" to="/ecr">Open ECR</Link>
+          <Link className="button quiet" to="/ecr">Open exam register</Link>
         </div>
       ) : null}
-    </section>
+    </WizardPage>
   );
 }
 
@@ -940,17 +998,90 @@ function matchLabel(student: Student, editedName?: string) {
   return student.change || "";
 }
 
-function Counts({ totals }: { totals: Preview["totals"] }) {
-  const results = totals.planned?.results || {};
-  const students = totals.planned?.students || {};
-  const enrollments = totals.planned?.enrollments || {};
+function ScoreChangePreview({
+  sheets,
+  drafts,
+}: {
+  sheets: Sheet[];
+  drafts: Record<string, Draft>;
+}) {
+  const rows = useMemo(() => {
+    const items: { key: string; sheet: string; name: string; before: string; after: string; note: string }[] = [];
+    for (const sheet of sheets) {
+      const draft = drafts[sheet.id];
+      if (!draft?.included) continue;
+      const keepGroup =
+        sheet.groups.find((group) => group.id === draft.keepGroup)
+        || sheet.groups.find((group) => group.interpretation !== "skip_duplicate")
+        || sheet.groups[0];
+      if (!keepGroup) continue;
+      for (const student of keepGroup.students) {
+        const change = student.change || "";
+        if (student.roster) {
+          if (student.status !== "scored" || change === "update" || student.before_score != null) {
+            const before = formatStoredScore(student.before_score);
+            items.push({
+              key: `roster-${sheet.id}-${student.student_id || student.row}`,
+              sheet: sheet.name,
+              name: student.display_name,
+              before: before === "" ? "—" : before,
+              after: shownScore(student) || "Absent",
+              note: "Roster · not on sheet",
+            });
+          }
+          continue;
+        }
+        if (change !== "update" && change !== "insert") continue;
+        const after = shownScore(student);
+        items.push({
+          key: `${sheet.id}-${student.row}`,
+          sheet: sheet.name,
+          name: student.display_name,
+          before: change === "insert" ? "—" : formatStoredScore(student.before_score),
+          after: after || "—",
+          note: change,
+        });
+      }
+    }
+    return items.slice(0, 40);
+  }, [sheets, drafts]);
+
+  if (!rows.length) {
+    return <p className="meta">No score or absence changes in the included sheets.</p>;
+  }
   return (
-    <p>
-      Results: {results.insert || 0} new, {results.update || 0} updated, {results.unchanged || 0} unchanged, {results.skip || 0} skipped.
-      {" "}Students: {students.unchanged || 0} already known, {students.insert || 0} new.
-      {" "}Enrollments: {enrollments.insert || 0} new, {enrollments.unchanged || 0} already in the batch.
-    </p>
+    <div className="table-wrap">
+      <table className="people-table compact">
+        <caption className="sr-only">Score and absence changes</caption>
+        <thead>
+          <tr>
+            <th>Sheet</th>
+            <th>Student</th>
+            <th>Previous</th>
+            <th>After import</th>
+            <th>Note</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.key}>
+              <td>{row.sheet}</td>
+              <td>{row.name}</td>
+              <td>{row.before}</td>
+              <td>{row.after}</td>
+              <td>{row.note}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {rows.length >= 40 ? <p className="meta">Showing the first 40 changes.</p> : null}
+    </div>
   );
+}
+
+function formatStoredScore(value: number | null | undefined) {
+  if (value == null) return "";
+  return String(value);
 }
 
 function unique(items: { id: string; name: string }[]) {

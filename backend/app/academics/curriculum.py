@@ -202,61 +202,34 @@ def _require_weight(value: int) -> int:
 
 @router.get("/exam-types")
 async def list_exam_types(request: Request) -> dict:
+    """Institute-wide labels from course assessment types (for progress cards and reports)."""
     user = await current_user(request)
+    from app.assessments.online import institute_course_exam_types
+    items = await institute_course_exam_types(db(request), user["institute_id"])
+    if items:
+        return {"items": items}
+    # Legacy fallback while courses migrate off institute.exam_types.
     institute = await db(request).institutes.find_one({"_id": user["institute_id"]})
     return {"items": public_exam_types((institute or {}).get("exam_types"))}
 
 
 @router.post("/exam-types")
 async def add_exam_type(request: Request, body: ExamTypeBody) -> dict:
-    user = await current_user(request)
-    require(user, "catalog.manage", institute_resource(user))
-    label = " ".join(body.label.split())
-    key = _kind_key(label)
-    if not label or not key:
-        raise AppError(422, "exam.type", "Enter a name for this exam type.", field="label")
-    database = db(request)
-    institute = await database.institutes.find_one({"_id": user["institute_id"]})
-    if institute is None:
-        raise AppError(404, "not_found", "That record was not found.")
-    types = public_exam_types(institute.get("exam_types"))
-    if any(item["key"] == key for item in types):
-        raise AppError(409, "exam.exists", "That exam type already exists.")
-    if body.weight is None:
-        weight = max((item["weight"] for item in types), default=0) + 1
-    else:
-        weight = _require_weight(body.weight)
-    heading = part_heading(body.part_heading)
-    types.append({"key": key, "label": label, "archived": False, "weight": weight, "part_heading": heading})
-    await database.institutes.update_one({"_id": institute["_id"]}, {"$set": {"exam_types": types}})
-    return {"key": key, "label": label, "weight": weight, "part_heading": heading}
+    raise AppError(
+        410,
+        "exam.course_scoped",
+        "Exam types are managed on each course under Assessment types.",
+        field="label",
+    )
 
 
 @router.patch("/exam-types/{type_key}")
 async def patch_exam_type(request: Request, type_key: str, body: ExamTypePatch) -> dict:
-    user = await current_user(request)
-    require(user, "catalog.manage", institute_resource(user))
-    database = db(request)
-    institute = await database.institutes.find_one({"_id": user["institute_id"]})
-    if institute is None:
-        raise AppError(404, "not_found", "That record was not found.")
-    types = public_exam_types(institute.get("exam_types"))
-    found = next((item for item in types if item["key"] == type_key), None)
-    if found is None:
-        raise AppError(404, "not_found", "That record was not found.")
-    if body.label is not None:
-        label = " ".join(body.label.split())
-        if not label:
-            raise AppError(422, "exam.type", "Enter a name for this exam type.", field="label")
-        found["label"] = label
-    if body.archived is not None:
-        found["archived"] = body.archived
-    if body.weight is not None:
-        found["weight"] = _require_weight(body.weight)
-    if body.part_heading is not None:
-        found["part_heading"] = part_heading(body.part_heading)
-    await database.institutes.update_one({"_id": institute["_id"]}, {"$set": {"exam_types": types}})
-    return found
+    raise AppError(
+        410,
+        "exam.course_scoped",
+        "Exam types are managed on each course under Assessment types.",
+    )
 
 
 async def seed_exam_types(database) -> None:

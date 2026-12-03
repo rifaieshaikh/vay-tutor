@@ -4,7 +4,8 @@ import { api } from "../api";
 import { notify } from "../notify";
 import { useRecordLabel } from "../orientation";
 import { SyllabusCoverageField, coverageSummary, useRootChildConfirm, usePublishedCoverage } from "../academics/syllabus";
-import { StudentDialog } from "../ui";
+import { Icon, Menu, RegisterCard, RegisterCardGrid, StudentDialog } from "../ui";
+import { RecordPage, RegisterPage } from "../layouts/PageShells";
 
 type OnlineAssessment = {
   id: string;
@@ -14,6 +15,7 @@ type OnlineAssessment = {
   type_version?: number;
   syllabus_item_ids?: string[];
   published_version?: number;
+  published_version_id?: string | null;
   papers?: Paper[];
   duration_minutes?: number | null;
   attempt_limit?: number | null;
@@ -70,16 +72,18 @@ type AttemptView = {
   score?: { total: string; maximum: string; outcome?: string | null };
 };
 
+type StudentChoice = { id: string; display_name: string; student_code?: string };
+
 type CatalogCourse = { id: string; name: string; archived?: boolean };
 type Catalog = { courses: CatalogCourse[] };
 
-const MCQ = {
-  format: "single_choice",
-  stem: "Sample question — edit after saving.",
-  choices: [{ id: "a", text: "Option A" }, { id: "b", text: "Option B" }],
-  key: "b",
-  explanation: "",
-};
+const QUESTION_FORMATS = [
+  { id: "single_choice", label: "Multiple choice (one answer)" },
+  { id: "true_false", label: "True or false" },
+  { id: "short_text", label: "Written answer (graded by hand)" },
+] as const;
+const FORMAT_LABELS: Record<string, string> = Object.fromEntries(QUESTION_FORMATS.map((item) => [item.id, item.label]));
+const CHOICE_IDS = "abcdefghij";
 
 function readCourseId(params: URLSearchParams) {
   return params.get("course_id") || "";
@@ -179,9 +183,7 @@ export function OnlineAssessmentsPage({ canAdd }: { canAdd: boolean }) {
   }
 
   return (
-    <section className="panel wide">
-      <p className="eyebrow">Assessments</p>
-      <h1>Online assessments</h1>
+    <RegisterPage eyebrow="Assessments" title="Online assessments">
       {error ? <p className="error" role="alert">{error}</p> : null}
       <form className="toolbar" onSubmit={(event) => event.preventDefault()}>
         <label>Course
@@ -198,16 +200,25 @@ export function OnlineAssessmentsPage({ canAdd }: { canAdd: boolean }) {
       {courseId && items === null ? <p>Loading…</p> : null}
       {courseId && items && items.length === 0 ? <p>No online assessments on this course yet.</p> : null}
       {courseId && items && items.length > 0 ? (
-        <ul className="people">
-          {items.map((item) => (
-            <li key={item.id}>
-              <Link to={`/online-assessments/${item.id}`}>{item.title}</Link>
-              {" · "}{item.type_key}
-              {" · "}{(item.published_version || 0) > 0 ? `Published v${item.published_version}` : "Draft"}
-              {" · "}{paperSummary(item.papers)}
-            </li>
-          ))}
-        </ul>
+        <RegisterCardGrid empty={false}>
+          {items.map((item) => {
+            const published = (item.published_version || 0) > 0;
+            const courseName = courses.find((row) => row.id === courseId)?.name || "Course";
+            const typeLabel = types.find((row) => row.type_key === item.type_key)?.label || item.type_key;
+            return (
+              <li key={item.id}>
+                <RegisterCard
+                  to={`/online-assessments/${item.id}`}
+                  tone={published ? "published" : "draft"}
+                  status={published ? `Published v${item.published_version}` : "Draft"}
+                  title={item.title}
+                  line={[courseName, typeLabel].filter(Boolean).join(" · ")}
+                  meta={paperSummary(item.papers)}
+                />
+              </li>
+            );
+          })}
+        </RegisterCardGrid>
       ) : null}
       {createOpen ? (
         <StudentDialog title="New online assessment" onClose={() => setCreateOpen(false)} dirty={Boolean(title.trim() || typeKey)}>
@@ -228,7 +239,7 @@ export function OnlineAssessmentsPage({ canAdd }: { canAdd: boolean }) {
           </form>
         </StudentDialog>
       ) : null}
-    </section>
+    </RegisterPage>
   );
 }
 
@@ -240,7 +251,18 @@ export function OnlineAssessmentPage({ canEdit, canPublish, canSit }: { canEdit:
   const [error, setError] = useState("");
   const [lastVersionId, setLastVersionId] = useState("");
   const [studentId, setStudentId] = useState("");
-  const [addingMcq, setAddingMcq] = useState(false);
+  const [addingQuestion, setAddingQuestion] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const [qFormat, setQFormat] = useState<string>("single_choice");
+  const [qStem, setQStem] = useState("");
+  const [qChoices, setQChoices] = useState<string[]>(["", ""]);
+  const [qKey, setQKey] = useState("");
+  const [qTrue, setQTrue] = useState("");
+  const [qMarks, setQMarks] = useState("1");
+  const [qExplanation, setQExplanation] = useState("");
+  const [qError, setQError] = useState("");
+  const [students, setStudents] = useState<StudentChoice[] | null>(null);
+  const [studentsFailed, setStudentsFailed] = useState(false);
   const [coverageIds, setCoverageIds] = useState<string[]>([]);
   const [savingCoverage, setSavingCoverage] = useState(false);
   const coverage = usePublishedCoverage(detail?.course_id || "");
@@ -253,7 +275,8 @@ export function OnlineAssessmentPage({ canEdit, canPublish, canSit }: { canEdit:
       const body = await api<OnlineAssessment>(`/api/v1/online-assessments/${assessmentId}`);
       setDetail(body);
       setCoverageIds(body.syllabus_item_ids || []);
-      const bankBody = await api<{ items: QuestionRow[] }>(`/api/v1/courses/${body.course_id}/question-bank?format=single_choice`);
+      setLastVersionId(body.published_version_id || "");
+      const bankBody = await api<{ items: QuestionRow[] }>(`/api/v1/courses/${body.course_id}/question-bank`);
       setBank(bankBody.items);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not load assessment.");
@@ -296,21 +319,60 @@ export function OnlineAssessmentPage({ canEdit, canPublish, canSit }: { canEdit:
     }
   }
 
-  async function createBankMcq(event: FormEvent<HTMLFormElement>) {
+  function resetQuestionForm() {
+    setQFormat("single_choice");
+    setQStem("");
+    setQChoices(["", ""]);
+    setQKey("");
+    setQTrue("");
+    setQMarks("1");
+    setQExplanation("");
+    setQError("");
+  }
+
+  function questionPayload() {
+    const stem = qStem.trim();
+    if (!stem) return { problem: "Enter the question prompt." };
+    const marks = qMarks.trim();
+    if (!marks || !Number.isFinite(Number(marks)) || Number(marks) <= 0) return { problem: "Enter a maximum score above zero." };
+    const base = { format: qFormat, stem, marks, explanation: qExplanation.trim() };
+    if (qFormat === "single_choice") {
+      const texts = qChoices.map((text) => text.trim());
+      if (texts.some((text) => !text)) return { problem: "Fill in every option, or remove the empty ones." };
+      if (texts.length < 2) return { problem: "Give at least two options." };
+      if (!qKey) return { problem: "Choose the correct answer." };
+      const choices = texts.map((text, index) => ({ id: CHOICE_IDS[index], text }));
+      return { body: { ...base, choices, key: qKey } };
+    }
+    if (qFormat === "true_false") {
+      if (!qTrue) return { problem: "Choose whether the statement is true or false." };
+      return { body: { ...base, key: qTrue === "true" } };
+    }
+    return { body: base };
+  }
+
+  async function createQuestion(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!detail) return;
+    const { body, problem } = questionPayload();
+    if (!body) {
+      setQError(problem || "Check the question.");
+      return;
+    }
+    setQError("");
     setError("");
     try {
       const created = await api<QuestionRow>(`/api/v1/courses/${detail.course_id}/question-bank`, {
         method: "POST",
-        body: JSON.stringify(MCQ),
+        body: JSON.stringify(body),
       });
       notify("Question added to the bank.");
       setBank((rows) => [...rows.filter((item) => item.question_id !== created.question_id), created]);
-      setAddingMcq(false);
+      setAddingQuestion(false);
+      resetQuestionForm();
       await addMcqFromBank(created.question_id);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Could not create question.");
+      setQError(reason instanceof Error ? reason.message : "Could not create question.");
     }
   }
 
@@ -358,6 +420,18 @@ export function OnlineAssessmentPage({ canEdit, canPublish, canSit }: { canEdit:
     }
   }
 
+  const sitCourseId = detail?.course_id || "";
+  useEffect(() => {
+    if (!canSit || !sitCourseId) return;
+    let cancelled = false;
+    setStudents(null);
+    setStudentsFailed(false);
+    api<{ items: StudentChoice[] }>(`/api/v1/students?course_id=${encodeURIComponent(sitCourseId)}&enrollment=current`)
+      .then((body) => { if (!cancelled) setStudents(body.items); })
+      .catch(() => { if (!cancelled) setStudentsFailed(true); });
+    return () => { cancelled = true; };
+  }, [canSit, sitCourseId]);
+
   async function startAttempt(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!lastVersionId || !studentId.trim()) return;
@@ -383,20 +457,28 @@ export function OnlineAssessmentPage({ canEdit, canPublish, canSit }: { canEdit:
     );
   }
 
+  const published = (detail.published_version || 0) > 0;
   return (
-    <section className="panel wide">
-      <p className="meta"><Link to={`/online-assessments?course_id=${detail.course_id}`}>Online assessments</Link></p>
+    <RecordPage
+      eyebrow="Online assessment"
+      title={detail.title}
+      status={published ? { label: `Published v${detail.published_version}`, tone: "published" } : { label: "Draft", tone: "draft" }}
+      lead={<p className="meta">{detail.type_key}</p>}
+      back={<Link className="quiet back-link" to={`/online-assessments?course_id=${detail.course_id}`}>← Online assessments</Link>}
+      actions={canPublish ? <button type="button" disabled={savedCoverage.length === 0 || coverageChanged} onClick={publish}>Publish</button> : null}
+      menu={(
+        <Menu open={actionsOpen} onOpenChange={setActionsOpen} label="Actions" variant="actions" align="end" actions>
+          <Link role="menuitem" to={`/online-assessments?course_id=${detail.course_id}`} onClick={() => setActionsOpen(false)}>
+            <Icon name="view" />
+            <span className="register-bar-action-copy">
+              <strong>All assessments</strong>
+              <span>Back to the online list</span>
+            </span>
+          </Link>
+        </Menu>
+      )}
+    >
       {error ? <p className="error" role="alert">{error}</p> : null}
-      <div className="title-row">
-        <div>
-          <p className="eyebrow">Online assessment</p>
-          <h1>{detail.title}</h1>
-          <p className="meta">{detail.type_key}{(detail.published_version || 0) > 0 ? ` · published v${detail.published_version}` : " · draft"}</p>
-        </div>
-        <div className="row-actions">
-          {canPublish ? <button type="button" disabled={savedCoverage.length === 0 || coverageChanged} onClick={publish}>Publish</button> : null}
-        </div>
-      </div>
       <h2>Syllabus coverage</h2>
       {canEdit ? (
         <>
@@ -442,13 +524,14 @@ export function OnlineAssessmentPage({ canEdit, canPublish, canSit }: { canEdit:
         <>
           <div className="title-row">
             <h2>Question bank</h2>
-            <button type="button" onClick={() => setAddingMcq(true)}>Add sample MCQ</button>
+            <button type="button" onClick={() => { resetQuestionForm(); setAddingQuestion(true); }}>Add question</button>
           </div>
-          {bank.length === 0 ? <p className="meta">No single-choice questions in the bank yet.</p> : (
+          {bank.length === 0 ? <p className="meta">No questions in the bank yet.</p> : (
             <ul className="people">
               {bank.map((item) => (
                 <li key={item.id}>
                   {item.stem.slice(0, 120)}{item.stem.length > 120 ? "…" : ""}
+                  {" · "}{FORMAT_LABELS[item.format] || item.format}
                   {" "}
                   <button type="button" className="quiet" onClick={() => addMcqFromBank(item.question_id)}>Add to assessment</button>
                 </li>
@@ -461,23 +544,97 @@ export function OnlineAssessmentPage({ canEdit, canPublish, canSit }: { canEdit:
         <>
           <h2>Start sitting</h2>
           <form className="form-grid" onSubmit={startAttempt}>
-            <label>Student id
-              <input value={studentId} aria-label="Student id" onChange={(event) => setStudentId(event.target.value)} required />
-            </label>
-            <p className="meta">Uses version {lastVersionId} from the latest publish in this session.</p>
-            <button type="submit">Start attempt</button>
+            {students && !studentsFailed ? (
+              <label>Student
+                <select value={studentId} aria-label="Student" onChange={(event) => setStudentId(event.target.value)} required>
+                  <option value="">Choose a student</option>
+                  {students.map((item) => <option key={item.id} value={item.id}>{item.display_name}{item.student_code ? ` (${item.student_code})` : ""}</option>)}
+                </select>
+              </label>
+            ) : studentsFailed ? (
+              <label>Student ID
+                <input value={studentId} aria-label="Student ID" onChange={(event) => setStudentId(event.target.value)} required />
+                <span className="meta">The student list could not be loaded, so paste the student's ID instead.</span>
+              </label>
+            ) : <p className="meta">Loading students…</p>}
+            {students && !studentsFailed && students.length === 0 ? <p className="meta">No currently enrolled students on this course.</p> : null}
+            <p className="meta">Uses the latest published version{detail.published_version ? ` (v${detail.published_version})` : ""}.</p>
+            <button type="submit" disabled={!studentId.trim()}>Start attempt</button>
           </form>
         </>
       ) : null}
-      {addingMcq ? (
-        <StudentDialog title="Add sample MCQ" onClose={() => setAddingMcq(false)}>
-          <form className="form-grid" onSubmit={createBankMcq}>
-            <p className="meta">Creates a placeholder single-choice question, then adds it to this assessment.</p>
-            <button type="submit">Create and add</button>
+      {addingQuestion ? (
+        <StudentDialog title="Add question" onClose={() => setAddingQuestion(false)} dirty={Boolean(qStem.trim())}>
+          <form className="form-grid" onSubmit={createQuestion}>
+            {qError ? <p className="error span-2" role="alert">{qError}</p> : null}
+            <label>Question type
+              <select value={qFormat} aria-label="Question type" onChange={(event) => { setQFormat(event.target.value); setQError(""); }}>
+                {QUESTION_FORMATS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+              </select>
+            </label>
+            <label>Maximum score
+              <input inputMode="decimal" aria-label="Maximum score" value={qMarks} onChange={(event) => setQMarks(event.target.value)} required />
+            </label>
+            <label className="span-2">Question
+              <textarea aria-label="Question prompt" value={qStem} onChange={(event) => setQStem(event.target.value)} maxLength={5000} required />
+            </label>
+            {qFormat === "single_choice" ? (
+              <fieldset className="span-2">
+                <legend>Options (select the correct answer)</legend>
+                {qChoices.map((text, index) => (
+                  <div key={index} className="row-actions">
+                    <input
+                      type="radio"
+                      name="correct-option"
+                      aria-label={`Option ${CHOICE_IDS[index].toUpperCase()} is correct`}
+                      checked={qKey === CHOICE_IDS[index]}
+                      onChange={() => setQKey(CHOICE_IDS[index])}
+                    />
+                    <input
+                      aria-label={`Option ${CHOICE_IDS[index].toUpperCase()}`}
+                      value={text}
+                      placeholder={`Option ${CHOICE_IDS[index].toUpperCase()}`}
+                      onChange={(event) => setQChoices((rows) => rows.map((row, at) => (at === index ? event.target.value : row)))}
+                    />
+                    {qChoices.length > 2 && index === qChoices.length - 1 ? (
+                      <button
+                        type="button"
+                        className="quiet"
+                        onClick={() => {
+                          setQChoices((rows) => rows.slice(0, -1));
+                          if (qKey === CHOICE_IDS[index]) setQKey("");
+                        }}
+                      >
+                        Remove
+                      </button>
+                    ) : null}
+                  </div>
+                ))}
+                {qChoices.length < 6 ? (
+                  <button type="button" className="quiet" onClick={() => setQChoices((rows) => [...rows, ""])}>Add option</button>
+                ) : null}
+              </fieldset>
+            ) : null}
+            {qFormat === "true_false" ? (
+              <label>Correct answer
+                <select value={qTrue} aria-label="Correct answer" onChange={(event) => setQTrue(event.target.value)}>
+                  <option value="">Choose</option>
+                  <option value="true">True</option>
+                  <option value="false">False</option>
+                </select>
+              </label>
+            ) : null}
+            {qFormat === "short_text" ? <p className="meta span-2">Written answers are scored by hand after the sitting.</p> : null}
+            <label className="span-2">Explanation (optional)
+              <textarea aria-label="Explanation" value={qExplanation} onChange={(event) => setQExplanation(event.target.value)} />
+            </label>
+            <div className="row-actions span-2">
+              <button type="submit">Add question</button>
+            </div>
           </form>
         </StudentDialog>
       ) : null}
-    </section>
+    </RecordPage>
   );
 }
 
@@ -553,7 +710,7 @@ export function OnlineAttemptPage({ canGrade }: { canGrade: boolean }) {
         method: "POST",
         body: JSON.stringify({ items, release: true }),
       });
-      notify("Grading saved.");
+      notify("Grades saved and released.");
       await load();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Could not grade.");
@@ -572,12 +729,20 @@ export function OnlineAttemptPage({ canGrade }: { canGrade: boolean }) {
     );
   }
 
+  const attemptTone = attempt.status === "submitted" || attempt.status === "graded"
+    ? "published"
+    : attempt.status.includes("progress")
+      ? "submitted"
+      : "draft";
   return (
-    <section className="panel wide">
+    <RecordPage
+      eyebrow="Online attempt"
+      title={attempt.status.replaceAll("_", " ")}
+      status={{ label: attempt.status.replaceAll("_", " "), tone: attemptTone }}
+      lead={<p className="meta">Student ID {attempt.student_id} · {attempt.questions.length} questions</p>}
+      back={<Link className="quiet back-link" to="/online-assessments">← Online assessments</Link>}
+    >
       {error ? <p className="error" role="alert">{error}</p> : null}
-      <p className="eyebrow">Online attempt</p>
-      <h1>{attempt.status.replaceAll("_", " ")}</h1>
-      <p className="meta">Student {attempt.student_id} · {attempt.questions.length} questions</p>
       {attempt.score ? (
         <p>Score {attempt.score.total} / {attempt.score.maximum}{attempt.score.outcome ? ` · ${attempt.score.outcome}` : ""}</p>
       ) : null}
@@ -657,10 +822,10 @@ export function OnlineAttemptPage({ canGrade }: { canGrade: boolean }) {
                 <input name={`score-${question.id}`} type="number" step="0.01" min="0" aria-label={`Score for ${question.id}`} />
               </label>
             ))}
-            <button type="submit">Save grades</button>
+            <button type="submit">Save and release grades</button>
           </form>
         </>
       ) : null}
-    </section>
+    </RecordPage>
   );
 }

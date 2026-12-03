@@ -1,3 +1,5 @@
+import { Button } from "../../ui";
+
 type Props = {
   connected: boolean;
   unavailable?: boolean;
@@ -34,9 +36,9 @@ export function WhatsappStatusBadge({
         {connected ? (
           <span className="whatsapp-status-pill is-up">Connected</span>
         ) : (
-          <button type="button" className="button secondary" disabled={busy || !onConnect} onClick={onConnect}>
-            {busy ? "Checking…" : "Connect WhatsApp"}
-          </button>
+          <Button variant="secondary" type="button" disabled={busy || !onConnect} onClick={onConnect} pending={busy} pendingLabel="Checking…">
+            Connect WhatsApp
+          </Button>
         )}
       </div>
     );
@@ -51,14 +53,14 @@ export function WhatsappStatusBadge({
         <div className="actions" style={{ margin: 0 }}>
           {connected ? (
             canManage && onDisconnect ? (
-              <button type="button" className="button quiet" disabled={busy} onClick={onDisconnect}>
-                {busy ? "Working…" : "Disconnect"}
-              </button>
+              <Button variant="quiet" type="button" disabled={busy} onClick={onDisconnect} pending={busy} pendingLabel="Working…">
+                Disconnect
+              </Button>
             ) : null
           ) : (
-            <button type="button" className="button" disabled={busy || !onConnect} onClick={onConnect}>
-              {busy ? "Checking…" : "Connect with QR"}
-            </button>
+            <Button type="button" disabled={busy || !onConnect} onClick={onConnect} pending={busy} pendingLabel="Checking…">
+              Connect with QR
+            </Button>
           )}
         </div>
       </div>

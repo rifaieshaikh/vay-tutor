@@ -1,9 +1,10 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { notify } from "../notify";
 import { Option, clearIncompatible, optionFits } from "../filters";
-import { Icon, moveTab, StudentDialog } from "../ui";
+import { Icon, Menu, moveTab, RegisterCard, RegisterCardGrid, StudentDialog } from "../ui";
+import { RecordPage, RegisterPage } from "../layouts/PageShells";
 
 type UserGrant = { role: string; scope: Record<string, string | null>; unit_ids?: string[] };
 type User = { id: string; name: string; email: string; active: boolean; grants?: UserGrant[] };
@@ -131,6 +132,7 @@ function useAccessOptions() {
 }
 
 export function AccessPage() {
+  const viewportRef = useRef<HTMLDivElement>(null);
   const options = useAccessOptions();
   const [params, setParams] = useSearchParams();
   const query = params.get("q") || "";
@@ -193,23 +195,22 @@ export function AccessPage() {
   }
 
   return (
-    <section className="panel wide">
-      <div className="page-title">
-        <div>
-          <p className="eyebrow">Administration</p>
-          <h1>Users and access</h1>
-        </div>
-        <div className="actions">
+    <RegisterPage
+      eyebrow="Administration"
+      title="Users and access"
+      actions={(
+        <>
           {tab === "users" && query ? <button type="button" className="chip-button" onClick={() => writeFilters("", status)}>Search: {query}</button> : null}
           {tab === "users" && status ? <button type="button" className="chip-button" onClick={() => writeFilters(query, "")}>Status: {status === "active" ? "Active" : "Inactive"}</button> : null}
           <div className="icon-actions">
             {tab === "users" && active.length ? <button type="button" onClick={() => writeFilters("", "")} aria-label="Clear filters" title="Clear filters"><Icon name="clear" /></button> : null}
-            {tab === "users" ? <button type="button" onClick={() => { setDraftQuery(query); setDraftStatus(status); setFiltersOpen(true); }} aria-label={active.length ? `Filters, ${active.length} applied` : "Filters"} title="Filters"><Icon name="filter" /></button> : null}
-            </div>
+            {tab === "users" ? <button type="button" onClick={() => { setDraftQuery(query); setDraftStatus(status); setFiltersOpen(true); }} aria-label={active.length ? `More filters, ${active.length} applied` : "More filters"} title="Filters"><Icon name="filter" /></button> : null}
+          </div>
           {tab === "users" ? <button type="button" onClick={() => { setAdding(true); setError(""); }}>Add user</button> : null}
           {tab === "roles" ? <button type="button" onClick={() => { setAddingRole(true); setError(""); }}>Add role</button> : null}
-        </div>
-      </div>
+        </>
+      )}
+    >
       <div className="page-tabs" role="tablist" aria-label="Users and access" onKeyDown={(event) => moveTab(event, ["users", "roles"] as const, tab, openTab)}>
         <button type="button" role="tab" aria-selected={tab === "users"} onClick={() => openTab("users")}>Users</button>
         <button type="button" role="tab" aria-selected={tab === "roles"} onClick={() => openTab("roles")}>Roles</button>
@@ -220,65 +221,41 @@ export function AccessPage() {
           <p className="filter-row"><span>{loading ? "Loading roles…" : `${roleRows.length} role${roleRows.length === 1 ? "" : "s"}`}</span></p>
           <p className="meta">A role is the set of permissions. A grant gives that role to one person, in one place. Changing a role does not change grants already given.</p>
           {roleRows.length === 0 && !loading ? <p>No roles yet.</p> : null}
-          {roleRows.length > 0 ? (
-            <div className="table-wrap">
-              <table className="people-table">
-                <caption className="sr-only">Roles.</caption>
-                <thead>
-                  <tr>
-                    <th>Role</th>
-                    <th>Permissions</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {roleRows.map((role) => (
-                    <tr key={role.id}>
-                      <td>{roleLabel(role.name)}</td>
-                      <td>{role.actions.length ? <PermissionGroups selected={role.actions} /> : "None"}</td>
-                      <td>
-                        <div className="icon-actions">
-                          <button type="button" onClick={() => setEditingRole(role)} aria-label={`Edit ${roleLabel(role.name)}`} title="Edit role"><Icon name="edit" /></button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : null}
+          <RegisterCardGrid viewportRef={viewportRef} empty={roleRows.length === 0}>
+            {roleRows.map((role) => (
+              <li key={role.id}>
+                <button
+                  type="button"
+                  className="person-card"
+                  data-tone="open"
+                  aria-label={`Edit ${roleLabel(role.name)}`}
+                  onClick={() => setEditingRole(role)}
+                >
+                  <span className="person-card-status">{role.actions.length ? `${role.actions.length} permission${role.actions.length === 1 ? "" : "s"}` : "No permissions"}</span>
+                  <strong className="person-card-name">{roleLabel(role.name)}</strong>
+                  <span className="person-card-course">{role.actions.length ? "Tap to edit permissions" : "Tap to add permissions"}</span>
+                </button>
+              </li>
+            ))}
+          </RegisterCardGrid>
         </>
       ) : null}
       {tab === "users" ? <p className="filter-row"><span>{loading ? "Loading users…" : `${shown.length} user${shown.length === 1 ? "" : "s"}`}</span></p> : null}
       {tab === "users" && !loading && shown.length === 0 ? <p>{users.length === 0 ? "No users yet." : "No users match these filters."}</p> : null}
-      {tab === "users" && shown.length > 0 ? (
-        <div className="table-wrap">
-          <table className="people-table">
-            <caption className="sr-only">Users.</caption>
-            <thead>
-              <tr>
-                <th>Name</th>
-                <th>Username</th>
-                <th>Status</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((user) => (
-                <tr key={user.id}>
-                  <td><Link to={`/access/${user.id}`}>{user.name}</Link></td>
-                  <td>{user.email}</td>
-                  <td>{user.active ? "Active" : "Inactive"}</td>
-                  <td>
-                    <div className="icon-actions">
-                      <Link to={`/access/${user.id}`} aria-label={`Open ${user.name}`} title="Open user"><Icon name="edit" /></Link>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+      {tab === "users" ? (
+        <RegisterCardGrid viewportRef={viewportRef} empty={shown.length === 0}>
+          {shown.map((user) => (
+            <li key={user.id}>
+              <RegisterCard
+                to={`/access/${user.id}`}
+                tone="open"
+                status={user.active ? "Active" : "Inactive"}
+                title={user.name}
+                line={user.email}
+              />
+            </li>
+          ))}
+        </RegisterCardGrid>
       ) : null}
       {filtersOpen ? (
         <StudentDialog title="Filters" onClose={() => setFiltersOpen(false)}>
@@ -333,7 +310,7 @@ export function AccessPage() {
           }}
         />
       ) : null}
-    </section>
+    </RegisterPage>
   );
 }
 
@@ -344,6 +321,7 @@ export function UserAccessPage() {
   const [preview, setPreview] = useState<AccessView | null>(null);
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<Grant | null>(null);
+  const [actionsOpen, setActionsOpen] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
@@ -402,21 +380,28 @@ export function UserAccessPage() {
   }
 
   return (
-    <section className="panel wide">
-      <p className="meta"><Link to="/access">Users and access</Link></p>
-      <div className="title-row">
-        <div>
-          <p className="eyebrow">User</p>
-          <h1>{preview.user.name}</h1>
-          <p className="meta">{preview.user.email}</p>
-          <p className="meta">{preview.user.active ? "Active" : "Inactive"}</p>
-        </div>
-        <button type="button" className="quiet" onClick={toggleActive}>{preview.user.active ? "Deactivate" : "Activate"}</button>
-      </div>
+    <RecordPage
+      eyebrow="User"
+      title={preview.user.name}
+      status={preview.user.active ? { label: "Active", tone: "active" } : { label: "Inactive", tone: "archived" }}
+      lead={<p className="meta">{preview.user.email}</p>}
+      back={<Link className="quiet back-link" to="/access">← Users and access</Link>}
+      actions={<button type="button" onClick={() => { setAdding(true); setError(""); }}>Add grant</button>}
+      menu={(
+        <Menu open={actionsOpen} onOpenChange={setActionsOpen} label="Actions" variant="actions" align="end" actions>
+          <button type="button" role="menuitem" onClick={() => { setActionsOpen(false); void toggleActive(); }}>
+            <Icon name="clear" />
+            <span className="register-bar-action-copy">
+              <strong>{preview.user.active ? "Deactivate" : "Activate"}</strong>
+              <span>{preview.user.active ? "Block sign-in for this user" : "Allow sign-in again"}</span>
+            </span>
+          </button>
+        </Menu>
+      )}
+    >
       {error ? <p className="error" role="alert">{error}</p> : null}
       <div className="title-row">
         <h2>Grants</h2>
-        <button type="button" onClick={() => { setAdding(true); setError(""); }}>Add grant</button>
       </div>
       <p className="meta">A grant is one role on one scope. Grants do not combine across different branches or subjects.</p>
       {preview.grants.length === 0 ? <p>No grants yet.</p> : (
@@ -474,7 +459,7 @@ export function UserAccessPage() {
           </div>
         </StudentDialog>
       ) : null}
-    </section>
+    </RecordPage>
   );
 }
 

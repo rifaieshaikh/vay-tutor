@@ -601,7 +601,7 @@ This is a fresh plan for the latest design direction. The previous backlogs rema
 - [ ] **UI-34-AC03:** Verify URL/reload/Back, dependent chip removal, advanced Apply/Cancel/Reset, presets and failed/out-of-order requests.
 - [ ] **UI-34-AC04:** Attach meaningful automated tests/results and list any unresolved route/scenario explicitly; a global build pass alone is insufficient.
 
-**Evidence:** Partial on 16 October 2026. Marksheet More filters keep a draft: choosing Unit left `/marksheets` unchanged, Cancel discarded it, Reset cleared the draft without changing the address, and Apply set `exam_type=unit` with the chip “Exam type: Unit”. Unknown enrollment is rejected and `enrollment=current` is covered by `test_report_filters_reach_the_list_card_and_export`. A full per-route sort and pagination matrix with ties, nulls and disjoint grants was not run, so this task stays open.
+**Evidence:** Partial on 16 October 2026; engineering prep updated 30 November 2026. Marksheet More filters keep a draft: choosing Unit left `/marksheets` unchanged, Cancel discarded it, Reset cleared the draft without changing the address, and Apply set `exam_type=unit` with the chip “Exam type: Unit”. Unknown enrollment is rejected and `enrollment=current` is covered by `test_report_filters_reach_the_list_card_and_export`. Added `tests/test_ui34_filter_matrix.py` for marksheet list filters/sort/pagination and student percentage ties / null performance / code direction, plus institute accent round-trip. Matrix and browser gaps are listed in [ui-34-filter-matrix.md](ui-34-filter-matrix.md). A full per-route browser matrix was not signed off, so this task stays open.
 
 ### UI-35 — Verify navigation and accessibility
 
@@ -618,7 +618,7 @@ This is a fresh plan for the latest design direction. The previous backlogs rema
 - [ ] **UI-35-AC03:** Check contrast, accessible names/status announcements, 200% text zoom and 360/390/768/1280px layouts using long/empty/error data.
 - [ ] **UI-35-AC04:** Retain screenshots and a keyboard/accessibility checklist; document the scope of screen-reader checks without claiming untested conformance.
 
-**Evidence:** Partial on 16 October 2026. Expanded and collapsed navigation, flyout Escape returning focus to the opener, Jump to, and 360px and 390px drawers were checked in the signed-in browser. Contrast ratios, 200% text zoom, 768px and 1280px layouts, and a screen-reader pass were not recorded, so this task stays open.
+**Evidence:** Partial on 16 October 2026; engineering prep updated 30 November 2026. Expanded and collapsed navigation, flyout Escape returning focus to the opener, Jump to, and 360px and 390px drawers were checked in the signed-in browser. Light/dark/high-contrast theme packs and an institute accent (ignored under high contrast) are available from Settings → Preferences. QA checklist for contrast, zoom, keyboard, and viewports is in [ui-35-a11y-checklist.md](ui-35-a11y-checklist.md). Contrast ratios, 200% text zoom, 768px and 1280px layouts, and a screen-reader pass were not recorded on this date, so this task stays open.
 
 ### UI-36 — Validate complete staff workflows
 
@@ -635,7 +635,7 @@ This is a fresh plan for the latest design direction. The previous backlogs rema
 - [ ] **UI-36-AC03:** Record agreed baseline versus revised task completion time, navigation steps, wrong turns and assistance needed; set targets before the sessions.
 - [ ] **UI-36-AC04:** Record staff decisions separately from developer walkthroughs; blocking issues remain open until retested, and improvement claims reference observed evidence.
 
-**Evidence:** Open. The requester accepted the delivered screens on 16 October 2026. No separate timed staff session was run, and no baseline or revised completion times, wrong turns, or assistance counts were recorded.
+**Evidence:** Open. The requester accepted the delivered screens on 16 October 2026. Engineering prepared kit shells, shared confirms (`askConfirm` / `requestDiscard`), theme controls, and a staff runbook with journeys A–D in [ui-36-staff-runbook.md](ui-36-staff-runbook.md). No timed staff session was run on this date; baseline/revised times and assistance counts remain unrecorded — staff must execute UI-36.
 
 ### UI-37 — Record delivery evidence and remaining work
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
-import { StudentDialog } from "../../ui";
+import { Button, StudentDialog } from "../../ui";
 import type { WhatsappQr, WhatsappStatus } from "./types";
 
 type Props = {
@@ -112,13 +112,13 @@ export function WhatsappConnectDialog({ open, canRefresh = false, paths, onClose
           disconnect.
         </p>
         <div className="actions">
-          <button type="button" className="button ghost" onClick={onClose}>
+          <Button variant="secondary" type="button" onClick={onClose}>
             Cancel
-          </button>
+          </Button>
           {canRefresh ? (
-            <button type="button" className="button secondary" onClick={refreshQr}>
+            <Button variant="secondary" type="button" onClick={refreshQr}>
               Refresh QR
-            </button>
+            </Button>
           ) : null}
         </div>
       </div>

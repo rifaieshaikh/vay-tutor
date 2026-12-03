@@ -477,7 +477,7 @@ def _ranked_students(by_student: dict[str, list[dict]], policy: dict, limit: int
         if not student_id:
             continue
         summary = aggregate(student_rows, policy)
-        if summary.get("band_place") != "high":
+        if summary.get("percentage") is None:
             continue
         items.append(
             {
@@ -783,11 +783,14 @@ async def progress_document(
         "subject": await _name_map(db, "subjects", {item.get("subject_id") for item in prepared}),
         "paper": await _name_map(db, "papers", {item.get("paper_id") for item in prepared}),
     }
-    institute = await db.institutes.find_one({"_id": institute_id})
     await attach_parts(db, prepared)
     from app.academics.curriculum import public_exam_types
+    from app.assessments.online import institute_course_exam_types
 
-    exam_types = public_exam_types((institute or {}).get("exam_types"))
+    exam_types = await institute_course_exam_types(db, institute_id)
+    if not exam_types:
+        institute = await db.institutes.find_one({"_id": institute_id})
+        exam_types = public_exam_types((institute or {}).get("exam_types"))
     columns = exam_columns(prepared, exam_types)
     exam_labels = {key: label for key, label in columns}
     part_headings = {item["key"]: item.get("part_heading") or "Part" for item in exam_types}

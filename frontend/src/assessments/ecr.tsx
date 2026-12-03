@@ -2,12 +2,13 @@ import { FormEvent, useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { useCurriculumKinds, useExamTypes } from "../academics/kinds";
-import { batchState, compareOptional, compareText, FilterActions, ListToolbar } from "../academics/lists";
+import { batchState, compareOptional, compareText, FilterActions, ListToolbar, pageOf, Pager, PAGE_SIZE, usePageClamp } from "../academics/lists";
 import { formatDisplayDate } from "../format";
 import { notify } from "../notify";
 import { useRecordLabel } from "../orientation";
 import { SyllabusCoverageField, useRootChildConfirm, usePublishedCoverage } from "../academics/syllabus";
-import { StudentDialog } from "../ui";
+import { assessmentStatus, Icon, Menu, RegisterCard, RegisterCardGrid, StudentDialog } from "../ui";
+import { RecordPage, RegisterPage } from "../layouts/PageShells";
 
 type BatchRow = {
   id: string;
@@ -91,6 +92,11 @@ function namedChoices(rows: { id: string; name: string }[]) {
 
 function stateLabel(value: string) {
   return STATE_OPTIONS.find(([id]) => id === value)?.[1] || value;
+}
+
+function batchTone(row: { archived: boolean; closed: boolean }) {
+  if (row.archived || row.closed) return "closed";
+  return "active";
 }
 
 function matchesState(row: { archived: boolean; closed: boolean }, state: string) {
@@ -199,15 +205,12 @@ export function ExamRegistersPage({ canImport = false }: { canImport?: boolean }
   const filtered = chips.length > 0;
 
   return (
-    <section className="panel wide">
-      <div className="page-title">
-        <div>
-          <p className="eyebrow">Assessments</p>
-          <h1>ECR</h1>
-          <p className="page-lead">Each batch has an exam conduct register. Open a batch to record an exam, then upload its marklist.</p>
-        </div>
-        {canImport ? <div className="actions"><Link className="button" to="/ecr/import">Import</Link></div> : null}
-      </div>
+    <RegisterPage
+      eyebrow="Assessments"
+      title="Exam register"
+      actions={canImport ? <Link className="button" to="/ecr/import">Import</Link> : null}
+    >
+      <p className="page-lead">Each batch has an exam register. Open a batch to record an exam, then upload its marklist.</p>
       <ListToolbar
         searchLabel="Search batches"
         placeholder="Batch, branch, or course"
@@ -238,23 +241,20 @@ export function ExamRegistersPage({ canImport = false }: { canImport?: boolean }
       />
       {error ? <p className="error" role="alert">{error}</p> : null}
       {rows === null ? null : visible.length === 0 ? <p>{filtered ? "No batches match." : "No batches are available."}</p> : (
-        <div className="table-wrap">
-          <table className="people-table">
-            <caption className="sr-only">Batches and their exam registers</caption>
-            <thead><tr><th>Batch</th><th>Branch</th><th>Course</th><th>State</th><th>Exams</th></tr></thead>
-            <tbody>
-              {visible.map((row) => (
-                <tr key={row.id}>
-                  <td><Link to={`/ecr/${row.id}`}>{row.name}</Link></td>
-                  <td>{row.branch_name || "Not recorded"}</td>
-                  <td>{row.course_name || "Not recorded"}</td>
-                  <td>{batchState(row)}</td>
-                  <td>{row.exam_count}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <RegisterCardGrid empty={false}>
+          {visible.map((row) => (
+            <li key={row.id}>
+              <RegisterCard
+                to={`/ecr/${row.id}`}
+                tone={batchTone(row)}
+                status={batchState(row)}
+                title={row.name}
+                line={[row.branch_name || "Not recorded", row.course_name || "Not recorded"].join(" · ")}
+                footer={row.exam_count === 1 ? "1 exam" : `${row.exam_count} exams`}
+              />
+            </li>
+          ))}
+        </RegisterCardGrid>
       )}
       {filtersOpen ? (
         <StudentDialog title="Filters" onClose={() => setFiltersOpen(false)}>
@@ -298,13 +298,14 @@ export function ExamRegistersPage({ canImport = false }: { canImport?: boolean }
           </form>
         </StudentDialog>
       ) : null}
-    </section>
+    </RegisterPage>
   );
 }
 
 export function ExamRegisterPage({ canAdd }: { canAdd: boolean }) {
   const { batchId = "" } = useParams();
   const [params, setParams] = useSearchParams();
+  const page = Number(params.get("page") || 1);
   const filters = {
     q: readParam(params, "q"),
     subject_id: readParam(params, "subject_id"),
@@ -321,6 +322,7 @@ export function ExamRegisterPage({ canAdd }: { canAdd: boolean }) {
   const [register, setRegister] = useState<Register | null>(null);
   const [error, setError] = useState("");
   const [adding, setAdding] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
   const kinds = useCurriculumKinds();
   const examTypes = useExamTypes();
   useRecordLabel(register?.batch.name || "");
@@ -366,6 +368,8 @@ export function ExamRegisterPage({ canAdd }: { canAdd: boolean }) {
     if (filters.sort === "date_asc") return compareOptional(left.exam_date, right.exam_date, "asc") || compareText(left.title, right.title, "asc");
     return compareOptional(left.exam_date, right.exam_date, "desc") || compareText(left.title, right.title, "asc");
   });
+  const paged = pageOf(visible, page, PAGE_SIZE);
+  usePageClamp(page, paged.page, params, setParams);
   const scopeChoices = [
     ["subject", "Whole subject"],
     ...kinds.map((item) => [item.key, item.label] as [string, string]),
@@ -373,6 +377,7 @@ export function ExamRegisterPage({ canAdd }: { canAdd: boolean }) {
   const subjectName = register?.subjects.find((item) => item.id === filters.subject_id)?.name || "Subject";
   const scopeName = scopeChoices.find(([id]) => id === filters.scope)?.[1] || filters.scope;
   const keptSort = filters.sort === "date" ? "" : filters.sort;
+  const listState = { ...filters, sort: keptSort, page: paged.page <= 1 ? "" : String(paged.page) };
   const chips = [
     filters.q ? { key: "q", label: `Search: ${filters.q}` } : null,
     filters.subject_id ? { key: "subject_id", label: `Subject: ${subjectName}` } : null,
@@ -383,36 +388,67 @@ export function ExamRegisterPage({ canAdd }: { canAdd: boolean }) {
   ].filter((item): item is { key: string; label: string } => item !== null);
 
   return (
-    <section className="panel wide">
-      <p className="meta"><Link to="/ecr">ECR</Link></p>
-      <div className="page-title">
-        <div>
-          <p className="eyebrow">Exam conduct register</p>
-          <h1>{register?.batch.name || "Batch"}</h1>
-          <p className="page-lead">{register ? `${register.batch.branch_name} · ${register.batch.course_name}` : "Loading this register…"}</p>
-        </div>
-        {canAdd && register ? (
-          <div className="actions">
-            <Link className="button" to={`/ecr/import?branch_id=${register.batch.branch_id || ""}&course_id=${register.batch.course_id}&batch_id=${register.batch.id}`}>Import</Link>
-            <button type="button" onClick={() => setAdding(true)}>Add exam</button>
-          </div>
-        ) : null}
-      </div>
+    <RecordPage
+      eyebrow="Exam register"
+      title={register?.batch.name || "Batch"}
+      lead={<p className="meta">{register ? `${register.batch.branch_name} · ${register.batch.course_name}` : "Loading this register…"}</p>}
+      back={<Link className="quiet back-link" to="/ecr">← Exam registers</Link>}
+      actions={canAdd && register ? <button type="button" onClick={() => setAdding(true)}>Add exam</button> : null}
+      menu={register ? (
+        <Menu open={actionsOpen} onOpenChange={setActionsOpen} label="Actions" variant="actions" align="end" actions>
+          {canAdd ? (
+            <Link
+              role="menuitem"
+              to={`/ecr/import?branch_id=${register.batch.branch_id || ""}&course_id=${register.batch.course_id}&batch_id=${register.batch.id}`}
+              onClick={() => setActionsOpen(false)}
+            >
+              <Icon name="import" />
+              <span className="register-bar-action-copy">
+                <strong>Import</strong>
+                <span>Bring marks onto exams</span>
+              </span>
+            </Link>
+          ) : null}
+          <Link role="menuitem" to={`/batches/${register.batch.id}`} onClick={() => setActionsOpen(false)}>
+            <Icon name="view" />
+            <span className="register-bar-action-copy">
+              <strong>Open batch</strong>
+              <span>{register.batch.name}</span>
+            </span>
+          </Link>
+          <Link role="menuitem" to={`/marksheets?batch_id=${register.batch.id}`} onClick={() => setActionsOpen(false)}>
+            <Icon name="view" />
+            <span className="register-bar-action-copy">
+              <strong>Marksheets</strong>
+              <span>Open marksheets for this batch</span>
+            </span>
+          </Link>
+        </Menu>
+      ) : null}
+    >
       <ListToolbar
         searchLabel="Search exams"
         placeholder="Exam, subject, or scope"
         query={draftQuery}
         onQuery={setDraftQuery}
-        onSearch={() => write({ ...filters, q: draftQuery.trim(), sort: keptSort })}
+        onSearch={() => write({ ...listState, q: draftQuery.trim(), page: "" })}
         sort={filters.sort}
         sortOptions={EXAM_SORT}
-        onSort={(value) => write({ ...filters, sort: value === "date" ? "" : value })}
+        onSort={(value) => write({ ...listState, sort: value === "date" ? "" : value, page: "" })}
         onOpenFilters={openFilters}
-        summary={!register ? "Loading exams…" : error ? "Exams could not be loaded." : visible.length === 1 ? "1 exam" : `${visible.length} exams`}
+        summary={
+          !register
+            ? "Loading exams…"
+            : error
+              ? "Exams could not be loaded."
+              : visible.length === 0
+                ? "0 exams"
+                : `${paged.from}–${paged.to} of ${paged.total} exam${paged.total === 1 ? "" : "s"}`
+        }
         chips={chips}
         onRemove={(key) => {
           if (key === "q") setDraftQuery("");
-          write({ ...filters, [key]: "", sort: keptSort });
+          write({ ...listState, [key]: "", page: "" });
         }}
         onClear={() => {
           setDraftQuery("");
@@ -422,29 +458,40 @@ export function ExamRegisterPage({ canAdd }: { canAdd: boolean }) {
       />
       {error ? <p className="error" role="alert">{error}</p> : null}
       {register && visible.length === 0 ? <p>{chips.length ? "No exams match." : "No exams are recorded for this batch yet."}</p> : null}
-      {register && visible.length > 0 ? (
-        <div className="table-wrap">
-          <table className="people-table">
-            <caption className="sr-only">Exams for {register.batch.name}</caption>
-            <thead><tr><th>Exam</th><th>Exam type</th><th>Subject</th><th>Subject partition</th><th>Date</th><th>Marklist</th><th>Other batches</th></tr></thead>
-            <tbody>
-              {visible.map((row) => (
-                <tr key={row.id}>
-                  <td><Link to={`/marksheets/${row.marksheet_id}`}>{row.title}</Link></td>
-                  <td>{examTypes.find((item) => item.key === row.exam_kind)?.label || "—"}</td>
-                  <td>{row.subject_name || "Not recorded"}</td>
-                  <td>{row.scope_label}</td>
-                  <td>{formatDisplayDate(row.exam_date)}</td>
-                  <td>
-                    {statusLabel(row.marksheet_status)}
-                    {canAdd ? <>{" · "}<Link to={`/ecr/import?branch_id=${register.batch.branch_id || ""}&course_id=${register.batch.course_id}&batch_id=${register.batch.id}`}>Import</Link></> : null}
-                  </td>
-                  <td>{row.other_batches.length ? row.other_batches.map((item) => item.name).join(", ") : "This batch"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+      {register && paged.items.length > 0 ? (
+        <RegisterCardGrid empty={false}>
+          {paged.items.map((row) => {
+            const markStatus = assessmentStatus(row.marksheet_status);
+            const meta = [
+              examTypes.find((item) => item.key === row.exam_kind)?.label,
+              row.subject_name || "Subject not recorded",
+              row.scope_label,
+              row.other_batches.length ? `Also ${row.other_batches.map((item) => item.name).join(", ")}` : "",
+            ].filter(Boolean).join(" · ");
+            return (
+              <li key={row.id}>
+                <RegisterCard
+                  to={`/marksheets/${row.marksheet_id}`}
+                  tone={row.marksheet_status || "draft"}
+                  title={row.title}
+                  line={formatDisplayDate(row.exam_date)}
+                  meta={meta || undefined}
+                  footer={markStatus.label}
+                />
+              </li>
+            );
+          })}
+        </RegisterCardGrid>
+      ) : null}
+      {register && paged.total > 0 ? (
+        <Pager
+          from={paged.from}
+          to={paged.to}
+          total={paged.total}
+          page={paged.page}
+          pages={paged.pages}
+          onPage={(nextPage) => write({ ...listState, page: nextPage <= 1 ? "" : String(nextPage) })}
+        />
       ) : null}
       {filtersOpen && register ? (
         <StudentDialog title="Filters" onClose={() => setFiltersOpen(false)}>
@@ -455,7 +502,7 @@ export function ExamRegisterPage({ canAdd }: { canAdd: boolean }) {
               setDateError(problem);
               return;
             }
-            write({ ...filters, ...draft, sort: keptSort });
+            write({ ...listState, ...draft, sort: keptSort, page: "" });
             setFiltersOpen(false);
           }}>
             <label>Subject
@@ -499,7 +546,7 @@ export function ExamRegisterPage({ canAdd }: { canAdd: boolean }) {
           }}
         />
       ) : null}
-    </section>
+    </RecordPage>
   );
 }
 

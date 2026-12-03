@@ -2,6 +2,9 @@ import { FormEvent, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api";
 import { notify } from "../notify";
+import { isIsoDate } from "../format";
+import { askConfirm, ImportImpactPanel, ImportStageNav } from "../ui";
+import { WizardPage } from "../layouts/PageShells";
 
 type Issue = { field: string; message: string };
 type Header = { index: number; label: string };
@@ -86,8 +89,6 @@ type SheetForm = {
   newSchool: boolean;
 };
 
-const STEPS = ["Upload", "Map & setup", "Review", "Create draft"];
-
 const FIELD_OPTIONS: { key: string; label: string; required?: boolean; hint?: string }[] = [
   { key: "name", label: "Name", required: true },
   { key: "roll_number", label: "Roll number" },
@@ -103,8 +104,12 @@ function mappingReady(mapping: Record<string, string>) {
   return Boolean(mapping.name && (mapping.subject_marks || mapping.total_marks));
 }
 
+function validDate(value: string | undefined) {
+  return isIsoDate(value) ? (value as string) : "";
+}
+
 function emptyDefaults(examDate = ""): Defaults {
-  return { school_name: "", exam_date: examDate, class_label: "", stream: "" };
+  return { school_name: "", exam_date: validDate(examDate), class_label: "", stream: "" };
 }
 
 function sheetFormFromServer(sheet: SheetDraft, examDate = ""): SheetForm {
@@ -117,7 +122,7 @@ function sheetFormFromServer(sheet: SheetDraft, examDate = ""): SheetForm {
     included: Boolean(sheet.included),
     defaults: {
       school_name: sheet.defaults?.school_name || "",
-      exam_date: sheet.defaults?.exam_date || examDate,
+      exam_date: validDate(sheet.defaults?.exam_date) || validDate(examDate),
       class_label: sheet.defaults?.class_label || "",
       stream: sheet.defaults?.stream || "",
     },
@@ -168,6 +173,7 @@ export function ScholarshipImportWizardPage() {
   const [pending, setPending] = useState(false);
   const [saved, setSaved] = useState(true);
   const [result, setResult] = useState<{ created: number; updated: number } | null>(null);
+  const [impact, setImpact] = useState<{ included: number; created: number; updated: number } | null>(null);
   const [schools, setSchools] = useState<string[]>([]);
 
   useEffect(() => {
@@ -192,6 +198,23 @@ export function ScholarshipImportWizardPage() {
       .catch((reason: Error) => setError(reason.message))
       .finally(() => setPending(false));
   }, [importId]);
+
+  useEffect(() => {
+    if (step !== 3 || !draft || result || draft.state === "committed") {
+      return;
+    }
+    let cancelled = false;
+    api<{ included: number; created: number; updated: number }>(`/api/v1/scholarship-imports/${draft.id}/impact`)
+      .then((body) => {
+        if (!cancelled) setImpact(body);
+      })
+      .catch(() => {
+        if (!cancelled) setImpact(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [step, draft, result]);
 
   function remember(next: ImportDraft) {
     setDraft(next);
@@ -409,7 +432,13 @@ export function ScholarshipImportWizardPage() {
 
   async function onDiscard() {
     if (!draft) return;
-    if (!window.confirm("Discard this import draft? Your review changes will be lost.")) return;
+    const ok = await askConfirm({
+      title: "Discard import?",
+      message: "Discard this import draft? Your review changes will be lost.",
+      confirmLabel: "Discard",
+      destructive: true,
+    });
+    if (!ok) return;
     setPending(true);
     try {
       await api(`/api/v1/scholarship-imports/${draft.id}/discard`, { method: "POST" });
@@ -467,48 +496,34 @@ export function ScholarshipImportWizardPage() {
   const activeForm = activeSheet ? sheetForms[activeSheet.id] : undefined;
 
   return (
-    <section className="panel wide">
-      <div className="page-title">
-        <div>
-          <p className="eyebrow">Scholarship</p>
-          <h1>Import results</h1>
-          <p className="page-lead">
-            {exam ? `${exam.title} · ` : ""}
-            Configure each sheet, map columns, review rows, then create drafts.
-          </p>
-        </div>
-        <div className="actions">
-          <Link className="button ghost" to={`/scholarship/${examId}`}>
-            Back to exam
-          </Link>
-        </div>
-      </div>
-
-      <nav className="wizard wizard-steps" aria-label="Import steps">
-        <ol>
-          {STEPS.map((label, index) => (
-            <li key={label}>
-              <button
-                type="button"
-                aria-current={step === index ? "step" : undefined}
-                disabled={index > 0 && !draft && !importId}
-                onClick={() => {
-                  if (index === 0 && draft && draft.state !== "committed") {
-                    navigate(`/scholarship/${examId}/import`);
-                    return;
-                  }
-                  if (index === 1 && draft) setStep(1);
-                  if (index === 2 && draft?.mapping_ready) setStep(2);
-                  if (index === 3 && (draft?.state === "committed" || canCreate)) setStep(3);
-                }}
-              >
-                <span className="wizard-index">{index + 1}</span>
-                {label}
-              </button>
-            </li>
-          ))}
-        </ol>
-      </nav>
+    <WizardPage
+      eyebrow="Scholarship"
+      title="Import results"
+      lead={(
+        <p className="page-lead">
+          {exam ? `${exam.title} · ` : ""}
+          Configure each sheet, map columns, review rows, then create drafts.
+        </p>
+      )}
+      actions={(
+        <Link className="button secondary" to={`/scholarship/${examId}`}>
+          Back to exam
+        </Link>
+      )}
+    >
+      <ImportStageNav
+        step={step}
+        canGoTo={(index) => index === 0 || Boolean(draft) || Boolean(importId)}
+        onStep={(index) => {
+          if (index === 0 && draft && draft.state !== "committed") {
+            navigate(`/scholarship/${examId}/import`);
+            return;
+          }
+          if (index === 1 && draft) setStep(1);
+          if (index === 2 && draft?.mapping_ready) setStep(2);
+          if (index === 3 && (draft?.state === "committed" || canCreate)) setStep(3);
+        }}
+      />
 
       {error ? (
         <p className="error" role="alert">
@@ -537,7 +552,7 @@ export function ScholarshipImportWizardPage() {
                 {fileName ? <span className="meta">{fileName}</span> : <span className="meta">Excel workbook (.xlsx)</span>}
               </label>
               <div className="dialog-actions span-2">
-                <a className="button ghost" href="/api/v1/scholarship-exams/import-template">
+                <a className="button secondary" href="/api/v1/scholarship-exams/import-template">
                   Sample sheet
                 </a>
                 <button type="submit" className="button" disabled={pending || !fileName}>
@@ -553,14 +568,14 @@ export function ScholarshipImportWizardPage() {
         <div className="stack">
           <div className="page-title" style={{ marginTop: 0 }}>
             <div>
-              <h2>Map & setup by sheet</h2>
+              <h2>Match columns by sheet</h2>
               <p className="page-lead">
                 {draft.filename} · {draft.sheets.length} sheet{draft.sheets.length === 1 ? "" : "s"} ·{" "}
                 {draft.raw_row_count} rows
               </p>
             </div>
             <div className="actions">
-              <button type="button" className="button ghost" disabled={pending} onClick={onDiscard}>
+              <button type="button" className="button destructive" disabled={pending} onClick={onDiscard}>
                 Discard
               </button>
               <button type="button" className="button" disabled={pending} onClick={onSaveSetup}>
@@ -577,7 +592,7 @@ export function ScholarshipImportWizardPage() {
                 <button
                   key={sheet.id}
                   type="button"
-                  className={sheet.id === activeSheet.id ? "button" : "button ghost"}
+                  className={sheet.id === activeSheet.id ? "button" : "button secondary"}
                   onClick={() => setActiveSheetId(sheet.id)}
                 >
                   {sheet.name}
@@ -644,6 +659,7 @@ export function ScholarshipImportWizardPage() {
                 <label>
                   Exam date
                   <input
+                    type="date"
                     value={activeForm.defaults.exam_date}
                     onChange={(event) =>
                       updateSheetForm(activeSheet.id, (current) => ({
@@ -651,7 +667,6 @@ export function ScholarshipImportWizardPage() {
                         defaults: { ...current.defaults, exam_date: event.target.value },
                       }))
                     }
-                    placeholder="2026-04-12"
                   />
                 </label>
                 <label>
@@ -765,10 +780,10 @@ export function ScholarshipImportWizardPage() {
               </p>
             </div>
             <div className="actions">
-              <button type="button" className="button ghost" onClick={() => setStep(1)}>
+              <button type="button" className="button secondary" onClick={() => setStep(1)}>
                 Back
               </button>
-              <button type="button" className="button ghost" disabled={pending} onClick={onDiscard}>
+              <button type="button" className="button destructive" disabled={pending} onClick={onDiscard}>
                 Discard
               </button>
               <button type="button" className="button secondary" disabled={pending || !dirtyRows} onClick={onSaveRows}>
@@ -888,7 +903,18 @@ export function ScholarshipImportWizardPage() {
 
       {step === 3 && draft ? (
         <div className="stack">
-          <h2>Create draft entries</h2>
+          <h2>Review before creating drafts</h2>
+          {impact && !result ? (
+            <ImportImpactPanel
+              title="Scholarship import impact"
+              people={{ created: impact.created, updated: impact.updated }}
+            >
+              <p className="page-lead">
+                {impact.included} included row{impact.included === 1 ? "" : "s"} become draft exam entries on this scholarship.
+                Existing matches are updated; new students are added.
+              </p>
+            </ImportImpactPanel>
+          ) : null}
           {result ? (
             <>
               <p>
@@ -908,7 +934,7 @@ export function ScholarshipImportWizardPage() {
                 {includedCount} included student{includedCount === 1 ? "" : "s"} will be saved as drafts.
               </p>
               <div className="actions">
-                <button type="button" className="button ghost" onClick={() => setStep(2)}>
+                <button type="button" className="button secondary" onClick={() => setStep(2)}>
                   Back to review
                 </button>
                 <button type="button" className="button" disabled={pending || !canCreate} onClick={onCommit}>
@@ -919,6 +945,6 @@ export function ScholarshipImportWizardPage() {
           )}
         </div>
       ) : null}
-    </section>
+    </WizardPage>
   );
 }

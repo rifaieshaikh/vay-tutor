@@ -432,6 +432,12 @@ def test_add_item_with_link_and_resolve_scope(client):
 
     assert asyncio.run(run("before")) == (422, "syllabus.unpublished")
     _publish(client, course_id)
+    # Publish attaches nested chapters; clear one published link to cover the unlinked guard.
+    assert database.syllabus_items.find_one({"_id": unlinked_id}).get("link")
+    database.syllabi.update_one(
+        {"course_id": course_id, "published.items.id": unlinked_id},
+        {"$unset": {"published.items.$.link": ""}},
+    )
     out = asyncio.run(run("after"))
     assert out["empty"] == (422, "syllabus.empty")
     assert out["unlinked"] == (422, "syllabus.unlinked")
@@ -754,6 +760,7 @@ def test_publish_needs_every_subject_root_linked(client):
         "title": "Teaching only", "type_key": "chapter", "parent_id": _titled(client, course_id, "Accounting"),
     })
     assert teaching.status_code == 200, teaching.text
+    assert teaching.json().get("link") in (None, {})
 
     refused = client.post(f"/api/v1/courses/{course_id}/syllabus/publish")
     assert refused.status_code == 422
@@ -761,6 +768,45 @@ def test_publish_needs_every_subject_root_linked(client):
     assert client.delete(f"/api/v1/syllabus/items/{loose.json()['id']}").status_code == 200
     published = client.post(f"/api/v1/courses/{course_id}/syllabus/publish")
     assert published.status_code == 200, published.text
+    assert published.json()["linked"] >= 1
+    linked = next(
+        item for item in client.get(f"/api/v1/courses/{course_id}/syllabus").json()["items"]
+        if item["id"] == teaching.json()["id"]
+    )
+    assert linked["link"]["kind"] == "unit"
+
+
+def test_publish_links_existing_unlinked_chapters(client):
+    bootstrap(client)
+    course_id = _course(client)
+    _subject(client, course_id)
+    _syllabus(client, course_id)
+    database = sync_db(client)
+    parent = database.syllabus_items.find_one({"course_id": course_id, "title": "Accounting"})
+    assert parent is not None
+    orphan = {
+        "_id": "chapter-11-orphan",
+        "institute_id": parent["institute_id"],
+        "course_id": course_id,
+        "parent_id": parent["_id"],
+        "type_key": "chapter",
+        "title": "Chapter 11: Company Accounts",
+        "name_key": "chapter 11 company accounts",
+        "description": "",
+        "position": 99,
+        "fields": {},
+        "retained_fields": {},
+    }
+    database.syllabus_items.insert_one(orphan)
+    database.syllabi.update_one({"course_id": course_id}, {"$inc": {"revision": 1}})
+    published = client.post(f"/api/v1/courses/{course_id}/syllabus/publish")
+    assert published.status_code == 200, published.text
+    assert published.json()["linked"] >= 1
+    linked = database.syllabus_items.find_one({"_id": "chapter-11-orphan"})
+    assert linked is not None and linked.get("link", {}).get("kind") == "unit"
+    snapshot = client.get(f"/api/v1/courses/{course_id}/syllabus/published").json()
+    row = next(item for item in snapshot["items"] if item["id"] == "chapter-11-orphan")
+    assert row["link"]["kind"] == "unit"
 
 
 def test_backfill_links_old_exams_and_publishes(client):

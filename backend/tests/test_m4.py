@@ -908,14 +908,15 @@ def test_student_boards_rank_highest_and_group_danger_by_the_next_step():
         _result("iam", _id="law-high", id="law-high", student_id="best", course_id="law", status="scored", score=16, maximum=20),
     ]
     names = {"accounting": "Accounting", "law": "Law"}
+    # Top students = highest overall percentage (not highest-band only).
     institute = student_boards("institute", rows, {}, names)
     institute_accounting = next(group for group in institute["boards"] if group["id"] == "accounting")
-    assert [item["student_id"] for item in institute_accounting["top_students"]] == ["best"]
-    assert institute_accounting["top_student_count"] == 1
+    assert [item["student_id"] for item in institute_accounting["top_students"]] == ["best", "least"]
+    assert institute_accounting["top_student_count"] == 2
     assert next(group for group in institute["boards"] if group["id"] == "law")["top_students"][0]["student_id"] == "best"
     branch = student_boards("branch", rows, {}, names)
     accounting = next(group for group in branch["boards"] if group["id"] == "accounting")
-    assert [item["student_id"] for item in accounting["top_students"]] == ["best"]
+    assert [item["student_id"] for item in accounting["top_students"]] == ["best", "least"]
     assert accounting["attention_result_count"] == 1
     assert accounting["attention"][0]["student_id"] == "least"
     law = next(group for group in branch["boards"] if group["id"] == "law")

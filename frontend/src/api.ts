@@ -39,7 +39,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export type Session = {
   user: { id: string; name: string; email: string; active: boolean };
-  institute: { id: string; name: string; code: string; timezone?: string };
+  institute: { id: string; name: string; code: string; timezone?: string; accent?: string | null };
   actions: string[];
   deployment_mode: string;
 };

@@ -57,11 +57,13 @@ async def public_institute(request: Request, institute_id: str) -> dict:
     from app.clock import coerce_timezone
 
     institute = await db(request).institutes.find_one({"_id": institute_id})
+    accent = institute.get("accent")
     return {
         "id": institute["_id"],
         "name": institute["name"],
         "code": institute["code"],
         "timezone": coerce_timezone(institute.get("timezone")),
+        "accent": accent if isinstance(accent, str) and accent else None,
     }
 
 

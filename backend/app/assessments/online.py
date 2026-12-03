@@ -17,7 +17,7 @@ from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 from app.academics.catalog import _node_visible, _reject_archived, _require_course_editor
-from app.academics.curriculum import active_exam_type, public_exam_types
+from app.academics.curriculum import active_exam_type
 from app.acl import allows
 from app.assessments.scoring import (
     MULTIPLE_STRATEGIES,
@@ -51,8 +51,15 @@ _TYPE_KEYS = {
 }
 
 
-class TemplateEnable(BaseModel):
+class CourseTypeCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    label: str = ""
+    type_key: str = ""
+    purpose: str = "exam"
+    duration_minutes: int | None = Field(default=None, ge=1, le=1440)
+    attempt_limit: int | None = Field(default=None, ge=1, le=100)
+    weight: int | None = Field(default=None, ge=1, le=99)
+    part_heading: str = ""
     template_id: str = ""
 
 
@@ -60,6 +67,8 @@ class TypePatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     label: str | None = None
     body: dict[str, Any] | None = None
+    weight: int | None = Field(default=None, ge=1, le=99)
+    part_heading: str | None = None
     expected_version: int | None = None
 
 
@@ -378,44 +387,96 @@ def _type_view(row: dict) -> dict:
     return {
         "id": row["_id"], "course_id": row["course_id"], "type_key": row["type_key"], "label": row["label"],
         "version": row["version"], "source_template_id": row.get("source_template_id"), "body": row["body"],
+        "weight": int(row.get("weight") or 1), "part_heading": row.get("part_heading") or "Part",
+        "archived": bool(row.get("archived")),
     }
 
 
-@router.get("/assessment-type-templates")
-async def list_type_templates(request: Request) -> dict:
-    user = await current_user(request)
-    if not any(
-        action in grant["actions"] for grant in user["grants"]
-        for action in ("student.lookup", "catalog.correct", "catalog.manage")
-    ):
-        raise AppError(403, "auth.forbidden", "You do not have permission for that action.")
-    rows = await db(request).assessment_type_templates.find({}).sort("name_key", 1).to_list(length=200)
-    return {"items": [
-        {"id": row["_id"], "name": row["name"], "description": row["description"],
-         "example_for": row.get("example_for") or "", "official": bool(row.get("official")), "body": row["body"]}
+def _type_key_from_label(label: str) -> str:
+    return "-".join(name_key(label).split())
+
+
+async def course_exam_types(database, course_id: str) -> list[dict]:
+    rows = await database.course_assessment_types.find({"course_id": course_id}).sort(
+        [("weight", 1), ("type_key", 1)]
+    ).to_list(length=200)
+    return [
+        {
+            "key": row["type_key"],
+            "label": row["label"],
+            "archived": bool(row.get("archived")),
+            "weight": int(row.get("weight") or 1),
+            "part_heading": row.get("part_heading") or "Part",
+        }
         for row in rows
-    ]}
+    ]
+
+
+async def institute_course_exam_types(database, institute_id: str) -> list[dict]:
+    rows = await database.course_assessment_types.find({"institute_id": institute_id}).sort(
+        [("weight", 1), ("type_key", 1)]
+    ).to_list(length=1000)
+    merged: dict[str, dict] = {}
+    for row in rows:
+        key = row.get("type_key") or ""
+        if not key or key in merged:
+            continue
+        merged[key] = {
+            "key": key,
+            "label": row.get("label") or key,
+            "archived": bool(row.get("archived")),
+            "weight": int(row.get("weight") or 1),
+            "part_heading": row.get("part_heading") or "Part",
+        }
+    return list(merged.values())
 
 
 @router.post("/courses/{course_id}/assessment-types")
-async def enable_assessment_type(request: Request, course_id: str, body: TemplateEnable) -> dict:
+async def create_assessment_type(request: Request, course_id: str, body: CourseTypeCreate) -> dict:
     user = await current_user(request)
     database = db(request)
     course = await _course(database, user, course_id)
     _require_course_editor(user, course_id)
     _reject_archived(course, "This course is archived. Restore it before changing assessment types.")
-    template = await database.assessment_type_templates.find_one({"_id": body.template_id})
-    if template is None:
-        raise AppError(404, "not_found", "That record was not found.")
+
+    if body.template_id:
+        template = await database.assessment_type_templates.find_one({"_id": body.template_id})
+        if template is None:
+            raise AppError(404, "not_found", "That record was not found.")
+        type_key = template["_id"]
+        label = template["name"]
+        type_body = _clean_type_body(template["body"])
+        source = template["_id"]
+    else:
+        label = _text(body.label, 120, "label", "online.type")
+        type_key = _type_key_from_label(body.type_key.strip() or label)
+        if not type_key:
+            raise _bad("online.type", "Enter a name for this exam type.", "label")
+        purpose = (body.purpose or "final").strip().lower() or "final"
+        if purpose not in PURPOSES:
+            purpose = "final"
+        type_body = _clean_type_body(_body(
+            purpose,
+            _AUTO,
+            body.duration_minutes,
+            body.attempt_limit,
+            purpose in {"checkpoint", "mock", "final"},
+        ))
+        source = None
+
+    existing = await course_exam_types(database, course_id)
+    weight = body.weight if body.weight is not None else max((item["weight"] for item in existing), default=0) + 1
+    heading = (body.part_heading or "").strip() or "Part"
     row = {
         "_id": _new_id(), "institute_id": user["institute_id"], "course_id": course_id,
-        "type_key": template["_id"], "label": template["name"], "source_template_id": template["_id"],
-        "version": 1, "body": _clean_type_body(template["body"]), "created_at": _now(),
+        "type_key": type_key, "label": label, "source_template_id": source,
+        "version": 1, "body": type_body, "weight": weight, "part_heading": heading,
+        "archived": False, "created_at": _now(),
     }
     try:
         await database.course_assessment_types.insert_one(row)
     except DuplicateKeyError:
-        raise AppError(409, "online.type_exists", "This course already has that assessment type.") from None
+        raise AppError(409, "online.type_exists", "This course already has that exam type.") from None
     await write_audit(
         request, user, "catalog.correct", None, {"assessment_type": row["type_key"]},
         {"institute_id": user["institute_id"], "course_id": course_id},
@@ -444,6 +505,10 @@ async def patch_course_type(request: Request, type_id: str, body: TypePatch) -> 
         changes["label"] = _text(body.label, 120, "label", "online.type")
     if body.body is not None:
         changes["body"] = _clean_type_body(body.body, row["body"])
+    if body.weight is not None:
+        changes["weight"] = body.weight
+    if body.part_heading is not None:
+        changes["part_heading"] = (body.part_heading or "").strip() or "Part"
     if not changes:
         return _type_view(row)
     expected = body.expected_version if body.expected_version is not None else row["version"]
@@ -455,6 +520,30 @@ async def patch_course_type(request: Request, type_id: str, body: TypePatch) -> 
         raise AppError(409, "online.stale", "This assessment type changed. Reload it and try again.")
     await _audit(request, user, "online.type_edit", row["course_id"], {"id": type_id, "version": updated["version"]})
     return _type_view(updated)
+
+
+@router.delete("/course-assessment-types/{type_id}")
+async def delete_course_type(request: Request, type_id: str) -> dict:
+    user = await current_user(request)
+    database = db(request)
+    row = await _owned(database, "course_assessment_types", user, type_id)
+    _require_course_editor(user, row["course_id"])
+    course_id = row["course_id"]
+    type_key = row["type_key"]
+    in_use = await database.exams.count_documents({"course_id": course_id, "exam_kind": type_key})
+    if not in_use:
+        in_use = await database.online_assessments.count_documents({"course_id": course_id, "type_key": type_key})
+    if not in_use:
+        in_use = await database.assessment_versions.count_documents({"course_id": course_id, "type_key": type_key})
+    if in_use:
+        raise AppError(
+            422,
+            "online.type_in_use",
+            "This exam type is used by an exam or online assessment. Change those first.",
+        )
+    await database.course_assessment_types.delete_one({"_id": type_id})
+    await _audit(request, user, "online.type_delete", course_id, {"id": type_id, "type_key": type_key})
+    return {"ok": True}
 
 
 # ---- question bank -----------------------------------------------------------------------------
@@ -656,9 +745,8 @@ async def _clean_draft(database, user: dict, course_id: str, body: DraftBody, cr
         changes["subject_id"] = body.subject_id or None
     if "exam_kind" in sent:
         kind = (body.exam_kind or "").strip()
-        institute = await database.institutes.find_one({"_id": user["institute_id"]})
-        if kind and active_exam_type(public_exam_types((institute or {}).get("exam_types")), kind) is None:
-            raise _bad("online.exam_kind", "Choose an exam type.", "exam_kind")
+        if kind and active_exam_type(await course_exam_types(database, course_id), kind) is None:
+            raise _bad("online.exam_kind", "Choose an exam type for this course.", "exam_kind")
         changes["exam_kind"] = kind
     if "papers" in sent:
         changes["papers"] = _with_ids(body.papers or [])
@@ -709,7 +797,11 @@ async def create_online_assessment(request: Request, course_id: str, body: Draft
 @router.get("/online-assessments/{assessment_id}")
 async def get_online_assessment(request: Request, assessment_id: str) -> dict:
     user = await current_user(request)
-    return _draft_view(await _owned(db(request), "online_assessments", user, assessment_id))
+    database = db(request)
+    view = _draft_view(await _owned(database, "online_assessments", user, assessment_id))
+    latest = await database.assessment_versions.find_one({"assessment_id": assessment_id}, sort=[("version", -1)])
+    view["published_version_id"] = latest["_id"] if latest else None
+    return view
 
 
 @router.patch("/online-assessments/{assessment_id}")

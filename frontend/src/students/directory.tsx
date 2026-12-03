@@ -1,11 +1,12 @@
-import { FormEvent, useEffect, useState } from "react";
-import { Link, Navigate, useSearchParams } from "react-router-dom";
+import { FormEvent, useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { ListToolbar, Pager } from "../academics/lists";
 import { api, Session } from "../api";
-import { periodLabel } from "../context";
-import { Option, optionFits } from "../filters";
 import { notify } from "../notify";
-import { StudentDialog } from "../ui";
-import { StudentEnrollment, StudentFilters, recordedName, studentRecordHref } from "./links";
+import { RegisterPage } from "../layouts/PageShells";
+import { Button, FilterActions, Icon, keepPlaceScope, Menu, RegisterCard, RegisterCardGrid, scopedNewHref, StudentDialog, useViewportPageSize } from "../ui";
+import { StudentEnrollment, StudentFilters, recordedName, safeBatchWorkspace, studentRecordHref } from "./links";
+import { StudentDetailDialog } from "./profile";
 
 type Row = { id: string; name: string; archived?: boolean; student_code?: string };
 type Catalog = { students: Row[] };
@@ -39,12 +40,7 @@ type StudentRow = {
   enrollments: StudentEnrollment[];
   actions: StudentActions;
 };
-type FilterOptions = { branches: Option[]; courses: Option[]; batches: Option[] };
 type FilterDraft = {
-  branchId: string;
-  courseId: string;
-  batchId: string;
-  period: string;
   enrollment: string;
   includeArchived: boolean;
 };
@@ -60,16 +56,6 @@ function readStudentFilters(params: URLSearchParams): StudentFilters {
 
 const SORT_FIELDS = ["name", "code", "branch", "course", "batch", "started", "ended", "status"] as const;
 type SortField = (typeof SORT_FIELDS)[number];
-const SORT_LABELS: Record<SortField, string> = {
-  name: "Name",
-  code: "Student ID",
-  branch: "Branch",
-  course: "Course",
-  batch: "Batch",
-  started: "From",
-  ended: "Until",
-  status: "Status",
-};
 
 function currentEnrollments(rows: StudentEnrollment[]) {
   return rows.filter((item) => !item.ended_on && item.status !== "historical");
@@ -129,6 +115,10 @@ function personMatches(row: Row, query: string) {
   return `${row.student_code || ""} ${row.name}`.toLowerCase().includes(needle);
 }
 
+function enrollmentLine(item: StudentEnrollment) {
+  return [item.branch_name, item.course_name, item.batch_name].filter(Boolean).join(" · ");
+}
+
 function MergeDialog({ catalog, onClose, onMerged }: { catalog: Catalog; onClose: () => void; onMerged: () => void }) {
   const people = catalog.students.filter((row) => !row.archived);
   const [sourceQuery, setSourceQuery] = useState("");
@@ -143,22 +133,48 @@ function MergeDialog({ catalog, onClose, onMerged }: { catalog: Catalog; onClose
   const pair = `${sourceId}|${targetId}`;
   const source = people.find((row) => row.id === sourceId);
   const target = people.find((row) => row.id === targetId);
+  const samePerson = Boolean(sourceId && targetId && sourceId === targetId);
+  const canPreview = Boolean(sourceId && targetId && !samePerson);
+  const previewReady = Boolean(preview && previewFor === pair);
+  const dirty = Boolean(sourceId || targetId || sourceQuery.trim() || targetQuery.trim());
 
   function chooseSource(id: string) {
     setSourceId(id);
     setPreview(null);
     setAcknowledged(false);
+    if (id) {
+      const row = people.find((item) => item.id === id);
+      if (row) setSourceQuery(row.name);
+    }
   }
 
   function chooseTarget(id: string) {
     setTargetId(id);
     setPreview(null);
     setAcknowledged(false);
+    if (id) {
+      const row = people.find((item) => item.id === id);
+      if (row) setTargetQuery(row.name);
+    }
+  }
+
+  function clearSource() {
+    setSourceId("");
+    setSourceQuery("");
+    setPreview(null);
+    setAcknowledged(false);
+  }
+
+  function clearTarget() {
+    setTargetId("");
+    setTargetQuery("");
+    setPreview(null);
+    setAcknowledged(false);
   }
 
   async function previewMerge(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!sourceId || !targetId || sourceId === targetId || busy) return;
+    if (!canPreview || busy) return;
     setError("");
     setBusy(true);
     try {
@@ -178,7 +194,7 @@ function MergeDialog({ catalog, onClose, onMerged }: { catalog: Catalog; onClose
   }
 
   async function merge() {
-    if (!preview || previewFor !== pair || !acknowledged || busy) return;
+    if (!previewReady || !acknowledged || busy) return;
     setError("");
     setBusy(true);
     try {
@@ -196,71 +212,151 @@ function MergeDialog({ catalog, onClose, onMerged }: { catalog: Catalog; onClose
   }
 
   function picker(query: string, selected: string, onChoose: (id: string) => void, label: string) {
-    const matches = people.filter((row) => personMatches(row, query)).slice(0, 8);
+    if (!query.trim()) return null;
+    const matches = people.filter((row) => personMatches(row, query) && row.id !== selected).slice(0, 8);
     return (
       <div className="picker" role="listbox" aria-label={label}>
-        {query.trim() && matches.length === 0 ? <p>No students match.</p> : null}
+        {matches.length === 0 ? <p className="meta">No students match.</p> : null}
         {matches.map((row) => (
-          <button key={row.id} type="button" aria-pressed={row.id === selected} onClick={() => onChoose(row.id)}>
-            {row.student_code || "No id"} · {row.name}
+          <button key={row.id} type="button" role="option" aria-selected={row.id === selected} onClick={() => onChoose(row.id)}>
+            <strong>{row.name}</strong>
+            <span>{row.student_code || "No id"}</span>
           </button>
         ))}
       </div>
     );
   }
 
+  function choice(row: Row, role: "source" | "keep", onClear: () => void) {
+    return (
+      <div className="merge-choice" data-role={role}>
+        <strong>{row.name}</strong>
+        <span className="meta">{row.student_code || "No id"}</span>
+        <button type="button" className="quiet" onClick={onClear}>Clear</button>
+      </div>
+    );
+  }
+
+  const moves = preview?.moves || [];
+  const kept = preview?.kept || [];
+
   return (
-    <StudentDialog title="Merge students" onClose={onClose}>
-      <form onSubmit={previewMerge} className="stack">
-        <p className="meta">The student you choose as the source is archived. The student you keep stays, and the source name is stored as a previous name. This does not run from the student list itself.</p>
-        <label>Source student
-          <input value={sourceQuery} onChange={(event) => setSourceQuery(event.target.value)} placeholder="Name or student id" aria-label="Search source student" />
-        </label>
-        {source ? <p>Source: {source.student_code} · {source.name}</p> : <p>Type to find the source student.</p>}
-        {picker(sourceQuery, sourceId, chooseSource, "Source students")}
-        <label>Keep this student
-          <input value={targetQuery} onChange={(event) => setTargetQuery(event.target.value)} placeholder="Name or student id" aria-label="Search student to keep" />
-        </label>
-        {target ? <p>Keep: {target.student_code} · {target.name}</p> : <p>Type to find the student who remains.</p>}
-        {picker(targetQuery, targetId, chooseTarget, "Students to keep")}
-        {error ? <p className="error" role="alert">{error}</p> : null}
-        <button type="submit" disabled={busy || !sourceId || !targetId || sourceId === targetId}>{busy ? "Working…" : "Preview impact"}</button>
-      </form>
-      {preview && previewFor === pair ? (
-        <section>
-          <p>{preview.source_code || "Source"} {preview.source} will be archived into {preview.target_code || "the remaining student"} {preview.target}.</p>
-          <p>Enrollments that move: {(preview.moves || []).length === 0 ? "none." : (preview.moves || []).map((item) => [item.branch_name, item.course_name, item.batch_name].filter(Boolean).join(" · ")).join("; ")}</p>
-          <p>Enrollments that stay separate because that batch is already on the remaining student: {(preview.kept || []).length === 0 ? "none." : (preview.kept || []).map((item) => [item.branch_name, item.course_name, item.batch_name].filter(Boolean).join(" · ")).join("; ")}</p>
-          <p>Results that fill gaps on shared batches (including replacing an absent mark with a present one): {preview.results_filling ?? 0}.</p>
-          <p>Results that stay on the archived source because the kept student already has that exam: {preview.results_kept ?? 0}.</p>
-          <p>The source name is kept as a previous name.</p>
-          <p>{preview.recovery || "This merge cannot be undone. The source student is archived and linked to the student you keep."}</p>
-          <label><input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} /> I have reviewed this impact.</label>
-          <div className="dialog-actions">
-            <button type="button" className="destructive" onClick={merge} disabled={!acknowledged || busy}>Confirm merge</button>
+    <StudentDialog title="Merge students" onClose={onClose} dirty={dirty}>
+      <form className="merge-dialog" onSubmit={previewMerge}>
+        <p className="meta">Source is archived into the student you keep. The source name is stored as a previous name.</p>
+        <div className="merge-columns">
+          <div className="merge-column">
+            <h3>Source</h3>
+            <p className="meta">Archived after merge</p>
+            <label className="merge-search">
+              <span className="sr-only">Search source student</span>
+              <input
+                value={sourceQuery}
+                onChange={(event) => {
+                  setSourceQuery(event.target.value);
+                  if (sourceId) setSourceId("");
+                  setPreview(null);
+                  setAcknowledged(false);
+                }}
+                placeholder="Name or student id"
+                autoComplete="off"
+              />
+            </label>
+            {source ? choice(source, "source", clearSource) : null}
+            {!source ? picker(sourceQuery, sourceId, chooseSource, "Source students") : null}
           </div>
-        </section>
-      ) : null}
+          <div className="merge-arrow" aria-hidden="true">→</div>
+          <div className="merge-column">
+            <h3>Keep</h3>
+            <p className="meta">Remains active</p>
+            <label className="merge-search">
+              <span className="sr-only">Search student to keep</span>
+              <input
+                value={targetQuery}
+                onChange={(event) => {
+                  setTargetQuery(event.target.value);
+                  if (targetId) setTargetId("");
+                  setPreview(null);
+                  setAcknowledged(false);
+                }}
+                placeholder="Name or student id"
+                autoComplete="off"
+              />
+            </label>
+            {target ? choice(target, "keep", clearTarget) : null}
+            {!target ? picker(targetQuery, targetId, chooseTarget, "Students to keep") : null}
+          </div>
+        </div>
+        {samePerson ? <p className="error" role="alert">Choose two different students.</p> : null}
+        {error ? <p className="error" role="alert">{error}</p> : null}
+        {previewReady && preview ? (
+          <section className="merge-preview">
+            <h3>Impact</h3>
+            <p className="merge-preview-lead">
+              <strong>{preview.source_code || "Source"} · {preview.source}</strong>
+              <span aria-hidden="true"> → </span>
+              <strong>{preview.target_code || "Keep"} · {preview.target}</strong>
+            </p>
+            <dl className="merge-impact">
+              <div>
+                <dt>Enrollments that move</dt>
+                <dd>{moves.length === 0 ? "None" : moves.map(enrollmentLine).join("; ")}</dd>
+              </div>
+              <div>
+                <dt>Already on kept student</dt>
+                <dd>{kept.length === 0 ? "None" : kept.map(enrollmentLine).join("; ")}</dd>
+              </div>
+              <div>
+                <dt>Results filling gaps</dt>
+                <dd>{preview.results_filling ?? 0}</dd>
+              </div>
+              <div>
+                <dt>Results left on source</dt>
+                <dd>{preview.results_kept ?? 0}</dd>
+              </div>
+            </dl>
+            <p className="meta">Source name is kept as a previous name. {preview.recovery || "This merge cannot be undone."}</p>
+            <label className="checkbox-row">
+              <input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} />
+              I have reviewed this impact
+            </label>
+          </section>
+        ) : null}
+        <div className="dialog-actions">
+          {previewReady ? (
+            <Button type="button" variant="destructive" onClick={merge} disabled={!acknowledged || busy} pending={busy} pendingLabel="Merging…">
+              Confirm merge
+            </Button>
+          ) : (
+            <Button type="submit" disabled={!canPreview || busy} pending={busy} pendingLabel="Working…">
+              Preview impact
+            </Button>
+          )}
+        </div>
+      </form>
     </StudentDialog>
   );
 }
 
 export function StudentsPage({ session }: { session: Session }) {
+  const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const applied = readStudentFilters(params);
-  const legacyId = params.get("student") || "";
+  const openStudentId = params.get("student") || "";
   const sort = readSort(params.get("sort"));
   const direction = params.get("direction") === "desc" ? "desc" : "asc";
   const page = Math.max(1, Number(params.get("page")) || 1);
   const canMerge = session.actions.includes("catalog.manage");
   const canAdmit = session.actions.includes("student.manage");
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const pageSize = useViewportPageSize(viewportRef);
   const [query, setQuery] = useState(applied.q);
   const [students, setStudents] = useState<StudentRow[]>([]);
   const [total, setTotal] = useState(0);
   const [pages, setPages] = useState(1);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
-  const [options, setOptions] = useState<FilterOptions>({ branches: [], courses: [], batches: [] });
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
   const [merging, setMerging] = useState(false);
   const [listNonce, setListNonce] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -269,15 +365,11 @@ export function StudentsPage({ session }: { session: Session }) {
   const enrollment = ["current", "historical", "none"].includes(params.get("enrollment") || "") ? params.get("enrollment") || "" : "";
   const includeArchived = params.get("include_archived") === "1";
   const appliedDraft = (): FilterDraft => ({
-    branchId: applied.branch_id,
-    courseId: applied.course_id,
-    batchId: applied.batch_id,
-    period,
     enrollment,
     includeArchived,
   });
   const [filterDraft, setFilterDraft] = useState<FilterDraft>(appliedDraft);
-  const listKey = [applied.q, applied.branch_id, applied.course_id, applied.batch_id, period, enrollment, includeArchived, sort, direction, page, listNonce].join("|");
+  const listKey = [applied.q, applied.branch_id, applied.course_id, applied.batch_id, period, enrollment, includeArchived, sort, direction, page, pageSize, listNonce].join("|");
 
   useEffect(() => {
     setQuery(applied.q);
@@ -305,7 +397,6 @@ export function StudentsPage({ session }: { session: Session }) {
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
-    setStudents([]);
     const search = new URLSearchParams();
     if (applied.q) search.set("q", applied.q);
     if (applied.branch_id) search.set("branch_id", applied.branch_id);
@@ -317,7 +408,7 @@ export function StudentsPage({ session }: { session: Session }) {
     if (sort !== "name") search.set("sort", sort);
     if (direction === "desc") search.set("direction", "desc");
     search.set("page", String(page));
-    search.set("page_size", "8");
+    search.set("page_size", String(pageSize));
     api<{ items: StudentRow[]; total: number; pages: number }>(`/api/v1/students?${search.toString()}`)
       .then((result) => {
         if (cancelled) return;
@@ -336,14 +427,6 @@ export function StudentsPage({ session }: { session: Session }) {
       cancelled = true;
     };
   }, [listKey]);
-
-  useEffect(() => {
-    let cancelled = false;
-    api<FilterOptions>("/api/v1/students/options")
-      .then((result) => { if (!cancelled) setOptions(result); })
-      .catch(() => undefined);
-    return () => { cancelled = true; };
-  }, []);
 
   function write(next: URLSearchParams) {
     setParams(next);
@@ -375,10 +458,6 @@ export function StudentsPage({ session }: { session: Session }) {
     next.delete("page");
     next.delete("student");
     const writeField = (key: string, value: string) => { if (value) next.set(key, value); else next.delete(key); };
-    writeField("branch_id", filterDraft.branchId);
-    writeField("course_id", filterDraft.courseId);
-    writeField("batch_id", filterDraft.batchId);
-    writeField("period", filterDraft.period);
     writeField("enrollment", ["current", "historical", "none"].includes(filterDraft.enrollment) ? filterDraft.enrollment : "");
     if (filterDraft.includeArchived) next.set("include_archived", "1");
     else next.delete("include_archived");
@@ -393,20 +472,16 @@ export function StudentsPage({ session }: { session: Session }) {
     if (key === "q") {
       next.delete("q");
       setQuery("");
-    } else if (key === "branch_id") {
-      next.delete("branch_id");
-      next.delete("course_id");
-      next.delete("batch_id");
-    } else if (key === "course_id" || key === "period") {
-      next.delete(key);
-      next.delete("batch_id");
     } else next.delete(key);
     write(next);
   }
 
   function clearFilters() {
     setQuery("");
-    const next = new URLSearchParams();
+    const next = keepPlaceScope(params, new URLSearchParams());
+    next.delete("enrollment");
+    next.delete("include_archived");
+    next.delete("student");
     if (sort !== "name") next.set("sort", sort);
     if (direction === "desc") next.set("direction", "desc");
     write(next);
@@ -423,145 +498,114 @@ export function StudentsPage({ session }: { session: Session }) {
   function listPath() {
     const next = new URLSearchParams(params);
     next.delete("student");
+    next.delete("section");
+    next.delete("edit");
+    next.delete("scope");
+    next.delete("returnTo");
     const search = next.toString();
     return search ? `/students?${search}` : "/students";
   }
 
-  if (legacyId) {
-    const back = new URLSearchParams(params);
-    back.delete("student");
-    const search = back.toString();
-    const target = new URLSearchParams();
-    target.set("returnTo", search ? `/students?${search}` : "/students");
-    return <Navigate to={`/students/${legacyId}?${target.toString()}`} replace />;
+  function closeStudent() {
+    const batchBack = safeBatchWorkspace(params.get("returnTo"));
+    if (batchBack) {
+      navigate(batchBack);
+      return;
+    }
+    const next = new URLSearchParams(params);
+    next.delete("student");
+    next.delete("section");
+    next.delete("edit");
+    next.delete("scope");
+    next.delete("returnTo");
+    setParams(next);
   }
 
-  const rangeFrom = total === 0 ? 0 : (page - 1) * 8 + 1;
-  const rangeTo = Math.min(total, (page - 1) * 8 + students.length);
+  const rangeFrom = total === 0 ? 0 : (page - 1) * pageSize + 1;
+  const rangeTo = Math.min(total, (page - 1) * pageSize + students.length);
   const path = listPath();
-  const filtered = Boolean(applied.q || applied.branch_id || applied.course_id || applied.batch_id || period || enrollment || includeArchived);
+  const pageFiltered = Boolean(applied.q || enrollment || includeArchived);
   const enrollmentLabel = enrollment === "current" ? "Currently enrolled" : enrollment === "historical" ? "Historical enrollment" : enrollment === "none" ? "No matching enrollment" : "";
-  const labelFor = (items: Option[], id: string) => items.find((item) => item.id === id)?.label || "Selected";
   const chips: { key: string; label: string }[] = [];
-  if (applied.q) chips.push({ key: "q", label: `Search: ${applied.q}` });
-  if (applied.branch_id) chips.push({ key: "branch_id", label: labelFor(options.branches, applied.branch_id) });
-  if (applied.course_id) chips.push({ key: "course_id", label: labelFor(options.courses, applied.course_id) });
-  if (period) chips.push({ key: "period", label: periodLabel(period) });
-  if (applied.batch_id) chips.push({ key: "batch_id", label: labelFor(options.batches, applied.batch_id) });
+  if (applied.q) chips.push({ key: "q", label: applied.q });
   if (enrollmentLabel) chips.push({ key: "enrollment", label: enrollmentLabel });
   if (includeArchived) chips.push({ key: "include_archived", label: "Include archived" });
-  const draftCourses = options.courses.filter((item) => optionFits(item, { branch_id: filterDraft.branchId }));
-  const draftPeriods = Array.from(new Set(
-    options.batches
-      .filter((item) => optionFits(item, { branch_id: filterDraft.branchId, course_id: filterDraft.courseId }) && item.parents?.session_key)
-      .map((item) => item.parents?.session_key || ""),
-  )).filter(Boolean).sort();
-  const draftBatches = options.batches.filter((item) => {
-    if (!optionFits(item, { branch_id: filterDraft.branchId, course_id: filterDraft.courseId })) return false;
-    return !filterDraft.period || item.parents?.session_key === filterDraft.period;
-  });
   const token = sortToken(sort, direction);
+  const admitHref = scopedNewHref("/students/admissions", params);
 
   return (
-    <section className="panel wide">
-      <div className="page-title">
-        <div>
-          <p className="eyebrow">People</p>
-          <h1>Students</h1>
-        </div>
-        {canAdmit ? <Link className="button" to="/students/admissions/new">Create admission</Link> : null}
-      </div>
-      <form className="toolbar" onSubmit={(event) => { event.preventDefault(); commitSearch(); }}>
-        <label>Search
-          <input value={query} aria-label="Search students" placeholder="Name, student ID, previous name, or contact" onChange={(event) => setQuery(event.target.value)} />
-        </label>
-        <label>Sort
-          <select aria-label="Sort" value={SORT_OPTIONS.some((item) => item[0] === token) ? token : "name:asc"} onChange={(event) => applySort(event.target.value)}>
-            {SORT_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>
-        </label>
-        <button type="button" className="secondary" onClick={() => { setFilterDraft(appliedDraft()); setFiltersOpen(true); }}>Filters</button>
-      </form>
-      <p className="filter-row">
-        <span role="status">{loading ? "Loading students…" : error ? "Students could not be loaded." : `${rangeFrom}–${rangeTo} of ${total}`}</span>
-        {chips.map((chip) => (
-          <button key={chip.key} type="button" className="chip-button" onClick={() => removeChip(chip.key)}>{chip.label}</button>
-        ))}
-        {filtered ? <button type="button" className="quiet" onClick={clearFilters}>Clear filters</button> : null}
-      </p>
+    <RegisterPage>
+      <ListToolbar
+        title="Students"
+        searchLabel="Search students"
+        placeholder="Name, student ID, previous name, or contact"
+        query={query}
+        onQuery={setQuery}
+        onSearch={commitSearch}
+        sort={token}
+        sortOptions={SORT_OPTIONS}
+        onSort={applySort}
+        onOpenFilters={() => { setFilterDraft(appliedDraft()); setFiltersOpen(true); setAddOpen(false); }}
+        actions={canAdmit || canMerge ? (
+          <Menu
+            open={addOpen}
+            onOpenChange={setAddOpen}
+            label="Actions"
+            variant="actions"
+            align="end"
+            actions
+          >
+            {canAdmit ? (
+              <Link role="menuitem" to={admitHref} onClick={() => setAddOpen(false)}>
+                <Icon name="add" />
+                <span className="register-bar-action-copy">
+                  <strong>New admission</strong>
+                  <span>Open the admission form</span>
+                </span>
+              </Link>
+            ) : null}
+            {canMerge ? (
+              <button type="button" role="menuitem" onClick={() => { setAddOpen(false); setMerging(true); }}>
+                <Icon name="edit" />
+                <span className="register-bar-action-copy">
+                  <strong>Merge students</strong>
+                  <span>Combine duplicate people</span>
+                </span>
+              </button>
+            ) : null}
+          </Menu>
+        ) : null}
+        summary={loading || error ? (error ? "Students could not be loaded." : students.length ? "Updating…" : "Loading students…") : undefined}
+        chips={chips}
+        onRemove={removeChip}
+        onClear={clearFilters}
+        filtered={pageFiltered}
+      />
       <Notes error={error} />
-      {error ? <button type="button" className="secondary" onClick={() => setListNonce((value) => value + 1)}>Retry</button> : null}
-      {!loading && !error && total === 0 ? <p>{filtered ? "No students match." : "No students yet."}</p> : null}
-      {students.length > 0 ? (
-        <div className="table-wrap">
-          <table className="people-table directory">
-            <caption className="sr-only">{total} student{total === 1 ? "" : "s"}. Page {page} of {pages}. Sorted by {SORT_LABELS[sort]}, {direction === "desc" ? "descending" : "ascending"}.</caption>
-            <thead>
-              <tr>
-                <th aria-sort={sort === "name" ? (direction === "desc" ? "descending" : "ascending") : "none"}>Name</th>
-                <th aria-sort={sort === "code" ? (direction === "desc" ? "descending" : "ascending") : "none"}>Student ID</th>
-                <th>Enrollment</th>
-                <th>Person status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {students.map((row) => (
-                <tr key={row.id}>
-                  <td className="person">
-                    <div className="person-cell">
-                      <Link to={studentRecordHref(row.id, path, applied)}>{recordedName(row.display_name)}</Link>
-                      {row.contact ? <span className="meta">{row.contact}</span> : null}
-                    </div>
-                  </td>
-                  <td className="nowrap">{row.student_code}</td>
-                  <td>{enrollmentSummary(row.enrollments)}</td>
-                  <td>{personStatus(row.archived)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      ) : null}
+      {error ? <Button variant="secondary" onClick={() => setListNonce((value) => value + 1)}>Retry</Button> : null}
+      {!loading && !error && total === 0 ? <p>{pageFiltered || applied.branch_id || applied.course_id || applied.batch_id || period ? "No students match." : "No students yet."}</p> : null}
+      <RegisterCardGrid viewportRef={viewportRef} empty={students.length === 0}>
+        {students.map((row) => (
+          <li key={row.id}>
+            <RegisterCard
+              to={studentRecordHref(row.id, path, applied)}
+              tone={row.archived ? "closed" : "active"}
+              status={personStatus(row.archived)}
+              title={recordedName(row.display_name)}
+              line={row.student_code || "No student ID"}
+              meta={row.contact || "No contact"}
+              footer={enrollmentSummary(row.enrollments)}
+            />
+          </li>
+        ))}
+      </RegisterCardGrid>
       {!error && total > 0 ? (
-        <p className="pager">
-          <button type="button" className="quiet" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button>
-          <span>{rangeFrom}–{rangeTo} of {total}</span>
-          <button type="button" className="quiet" disabled={page >= pages} onClick={() => setPage(page + 1)}>Next</button>
-        </p>
+        <Pager from={rangeFrom} to={rangeTo} total={total} page={page} pages={pages} onPage={setPage} />
       ) : null}
       {filtersOpen ? (
         <StudentDialog title="Filters" onClose={() => setFiltersOpen(false)}>
           <form className="form-grid" onSubmit={applyFilters}>
-            <label>Branch
-              <select aria-label="Branch" value={filterDraft.branchId} onChange={(event) => setFilterDraft({ ...filterDraft, branchId: event.target.value, courseId: "", batchId: "" })}>
-                <option value="">Any branch</option>
-                {options.branches.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-              </select>
-            </label>
-            <label>Course
-              <select aria-label="Course" value={filterDraft.courseId} onChange={(event) => setFilterDraft({ ...filterDraft, courseId: event.target.value, batchId: "" })}>
-                <option value="">Any course</option>
-                {draftCourses.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-              </select>
-            </label>
-            <label>Intake period
-              <select aria-label="Intake period" value={filterDraft.period} onChange={(event) => {
-                const value = event.target.value;
-                const batch = options.batches.find((item) => item.id === filterDraft.batchId);
-                const batchStillFits = !value || batch?.parents?.session_key === value;
-                setFilterDraft({ ...filterDraft, period: value, batchId: batchStillFits ? filterDraft.batchId : "" });
-              }}>
-                <option value="">Any period</option>
-                {draftPeriods.map((key) => <option key={key} value={key}>{periodLabel(key)}</option>)}
-              </select>
-            </label>
-            <label>Batch
-              <select aria-label="Batch" value={filterDraft.batchId} onChange={(event) => setFilterDraft({ ...filterDraft, batchId: event.target.value })}>
-                <option value="">Any batch</option>
-                {draftBatches.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-              </select>
-            </label>
-            <label>Enrollment
+            <label className="span-2">Enrollment
               <select aria-label="Enrollment" value={filterDraft.enrollment} onChange={(event) => setFilterDraft({ ...filterDraft, enrollment: event.target.value })}>
                 <option value="">Any enrollment in this view</option>
                 <option value="current">Currently enrolled</option>
@@ -569,22 +613,13 @@ export function StudentsPage({ session }: { session: Session }) {
                 <option value="none">No matching enrollment</option>
               </select>
             </label>
-            <label className="checkbox-row">
+            <label className="checkbox-row span-2">
               <input type="checkbox" checked={filterDraft.includeArchived} onChange={(event) => setFilterDraft({ ...filterDraft, includeArchived: event.target.checked })} />
               Include archived
             </label>
-            <div className="dialog-actions span-2">
-              <button type="button" className="quiet" onClick={() => setFilterDraft({ branchId: "", courseId: "", batchId: "", period: "", enrollment: "", includeArchived: false })}>Reset</button>
-              <button type="button" className="secondary" onClick={() => setFiltersOpen(false)}>Cancel</button>
-              <button type="submit">Apply</button>
-            </div>
+            <FilterActions onReset={() => setFilterDraft({ enrollment: "", includeArchived: false })} onClose={() => setFiltersOpen(false)} />
           </form>
         </StudentDialog>
-      ) : null}
-      {canMerge ? (
-        <p className="advanced-action">
-          <button type="button" className="quiet" onClick={() => setMerging(true)}>Merge students</button>
-        </p>
       ) : null}
       {merging && catalog ? (
         <MergeDialog
@@ -597,7 +632,14 @@ export function StudentsPage({ session }: { session: Session }) {
         />
       ) : null}
       {merging && !catalog ? <p role="status">Loading students for merge…</p> : null}
-    </section>
+      {openStudentId ? (
+        <StudentDetailDialog
+          studentId={openStudentId}
+          onClose={closeStudent}
+          onMutated={() => setListNonce((value) => value + 1)}
+        />
+      ) : null}
+    </RegisterPage>
   );
 }
 

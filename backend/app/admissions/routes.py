@@ -928,7 +928,11 @@ def _activity(row: dict) -> list[dict]:
                 "actor": item.get("actor") or "",
             }
         )
-    items.sort(key=lambda item: (str(item.get("at") or ""), str(item.get("id") or "")))
+    # Newest contact/event date first (date portion of `at`, not insert order).
+    items.sort(
+        key=lambda item: (str(item.get("at") or "")[:10], str(item.get("id") or "")),
+        reverse=True,
+    )
     return items
 
 

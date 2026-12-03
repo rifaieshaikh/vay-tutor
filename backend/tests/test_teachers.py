@@ -119,10 +119,31 @@ def test_teacher_list_and_course_assignment(client):
     assert any(item["scope"].get("course_id") == "cma" for item in teacher_only)
     ca_grants = [item for item in teacher_only if item["scope"].get("course_id") == "ca"]
     assert [item["scope"]["subject_id"] for item in ca_grants] == ["law"]
-    plain = client.post("/api/v1/teachers", json={"name": "Desk teacher"})
+    plain = client.post(
+        "/api/v1/teachers",
+        json={
+            "name": "Desk teacher",
+            "email": "desk@iam.test",
+            "phone": "9876543210",
+            "place": "Kochi",
+            "street": "12 MG Road",
+        },
+    )
     assert plain.status_code == 200, plain.text
     assert plain.json()["app_user"] is False
-    assert plain.json()["email"] is None
+    assert plain.json()["email"] == "desk@iam.test"
+    assert plain.json()["phone"] == "9876543210"
+    assert plain.json()["place"] == "Kochi"
+    updated = client.patch(
+        f"/api/v1/teachers/{plain.json()['id']}",
+        json={"name": "Desk teacher", "email": "desk.updated@iam.test", "phone": "9000000000", "district": "Ernakulam"},
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["email"] == "desk.updated@iam.test"
+    assert updated.json()["phone"] == "9000000000"
+    assert updated.json()["district"] == "Ernakulam"
+    bad_email = client.post("/api/v1/teachers", json={"name": "Bad mail", "email": "not-an-email"})
+    assert bad_email.status_code == 422
     assigned = client.put(f"/api/v1/teachers/{plain.json()['id']}/teaching", json=body)
     assert assigned.status_code == 200, assigned.text
     assert any(item["unit_ids"] == ["ch1"] and item["scope"]["paper_id"] == "p1" for item in assigned.json()["grants"])

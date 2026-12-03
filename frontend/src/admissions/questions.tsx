@@ -1,8 +1,9 @@
 import { FormEvent, useEffect, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { notify } from "../notify";
-import { StudentDialog } from "../ui";
+import { RegisterPage } from "../layouts/PageShells";
+import { Button, StudentDialog, Table } from "../ui";
 
 export type Question = {
   id: string;
@@ -263,22 +264,21 @@ export function FormsPage() {
   const admissionPreview = questions.filter((item) => !item.retired && (item.place === "admission" || item.place === "both" || !item.place));
 
   return (
-    <section className="panel wide">
-      <div className="page-title">
-        <div>
-          <p className="eyebrow">Administration</p>
-          <h1>Forms</h1>
-          <p className="page-lead">Questions used on enquiries, admissions, and course records.</p>
-        </div>
-        <div className="actions">
-          <button type="button" className="secondary" onClick={() => setPreview("enquiry")}>Preview enquiry</button>
-          <button type="button" className="secondary" onClick={() => setPreview("admission")}>Preview admission</button>
-          <button type="button" onClick={() => setDraft(emptyDraft("both"))}>Add question</button>
-        </div>
-      </div>
+    <RegisterPage
+      eyebrow="Administration"
+      title="Form questions"
+      actions={
+        <>
+          <Button variant="secondary" onClick={() => setPreview("enquiry")}>Preview enquiry</Button>
+          <Button variant="secondary" onClick={() => setPreview("admission")}>Preview admission</Button>
+          <Button onClick={() => setDraft(emptyDraft("both"))}>Add question</Button>
+        </>
+      }
+    >
+      <p className="page-lead">Questions used on enquiries, admissions, and course records.</p>
       {error ? <p className="error" role="alert">{error}</p> : null}
       {state === "loading" ? <p role="status">Loading questions…</p> : null}
-      {state === "error" ? <button type="button" className="secondary" onClick={() => setAttempt((value) => value + 1)}>Try again</button> : null}
+      {state === "error" ? <Button variant="secondary" onClick={() => setAttempt((value) => value + 1)}>Try again</Button> : null}
       {state === "ready" && questions.length === 0 ? <p>No general questions yet.</p> : null}
       {state === "ready" && questions.length > 0 ? (
         <QuestionTable
@@ -297,9 +297,9 @@ export function FormsPage() {
           {courses.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
       </label>
-      {courseId ? <p className="actions"><button type="button" onClick={() => setDraft(emptyDraft("course", "course"))}>Add course question</button></p> : null}
+      {courseId ? <p className="actions"><Button onClick={() => setDraft(emptyDraft("course", "course"))}>Add course question</Button></p> : null}
       {courseState === "loading" ? <p role="status">Loading course questions…</p> : null}
-      {courseState === "error" ? <button type="button" className="secondary" onClick={() => setAttempt((value) => value + 1)}>Try again</button> : null}
+      {courseState === "error" ? <Button variant="secondary" onClick={() => setAttempt((value) => value + 1)}>Try again</Button> : null}
       {courseState === "ready" && courseQuestions.length === 0 ? <p>No questions for this course.</p> : null}
       {courseState === "ready" && courseQuestions.length > 0 ? (
         <QuestionTable
@@ -347,8 +347,8 @@ export function FormsPage() {
               </label>
             ) : null}
             <div className="dialog-actions span-2">
-              <button type="button" className="quiet" onClick={() => setDraft(null)}>Cancel</button>
-              <button type="submit" disabled={!draft.label.trim()}>Save</button>
+              <Button variant="quiet" onClick={() => setDraft(null)}>Cancel</Button>
+              <Button type="submit" disabled={!draft.label.trim()}>Save</Button>
             </div>
           </form>
         </StudentDialog>
@@ -359,21 +359,18 @@ export function FormsPage() {
             <AnswerFields questions={preview === "enquiry" ? enquiryPreview : admissionPreview} answers={previewAnswers} onChange={(id, value) => setPreviewAnswers((current) => ({ ...current, [id]: value }))} requiredNote="required" />
             {(preview === "enquiry" ? enquiryPreview : admissionPreview).length === 0 ? <p className="span-2">No questions for this form.</p> : null}
             <div className="dialog-actions span-2">
-              <button type="button" className="quiet" onClick={() => setPreview(null)}>Close</button>
+              <Button variant="quiet" onClick={() => setPreview(null)}>Close</Button>
             </div>
           </form>
         </StudentDialog>
       ) : null}
-      <p className="meta">Course pages link here. <Link to="/courses">Courses</Link></p>
-    </section>
+    </RegisterPage>
   );
 }
 
 function QuestionTable({ items, onEdit, onMove, onRetire }: { items: Question[]; onEdit: (item: Question) => void; onMove: (item: Question, direction: -1 | 1) => void; onRetire: (item: Question) => void }) {
   return (
-    <div className="table-wrap">
-      <table className="people-table">
-        <caption className="sr-only">Questions</caption>
+    <Table caption="Questions">
         <thead><tr><th>Question</th><th>Answer</th><th>Section</th><th>Requirement</th><th>Actions</th></tr></thead>
         <tbody>
           {items.map((item, index) => (
@@ -384,16 +381,15 @@ function QuestionTable({ items, onEdit, onMove, onRetire }: { items: Question[];
               <td>{stageLabel(item)}{item.on_profile ? " · on the student profile" : ""}</td>
               <td>
                 <div className="actions">
-                  <button type="button" className="quiet" disabled={item.retired} onClick={() => onEdit(item)}>Edit</button>
-                  <button type="button" className="quiet" disabled={index === 0 || item.retired} onClick={() => onMove(item, -1)}>Move up</button>
-                  <button type="button" className="quiet" disabled={index === items.length - 1 || item.retired} onClick={() => onMove(item, 1)}>Move down</button>
-                  <button type="button" className="quiet" disabled={item.retired} onClick={() => onRetire(item)}>{item.retired ? "Retired" : "Remove"}</button>
+                  <Button variant="quiet" disabled={item.retired} onClick={() => onEdit(item)}>Edit</Button>
+                  <Button variant="quiet" disabled={index === 0 || item.retired} onClick={() => onMove(item, -1)}>Move up</Button>
+                  <Button variant="quiet" disabled={index === items.length - 1 || item.retired} onClick={() => onMove(item, 1)}>Move down</Button>
+                  <Button variant="quiet" disabled={item.retired} onClick={() => onRetire(item)}>{item.retired ? "Retired" : "Remove"}</Button>
                 </div>
               </td>
             </tr>
           ))}
         </tbody>
-      </table>
-    </div>
+    </Table>
   );
 }

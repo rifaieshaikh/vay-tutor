@@ -1,6 +1,5 @@
-import { useEffect, useState } from "react";
-import { Navigate, Route, Routes } from "react-router-dom";
-import { api, Health, Session } from "./api";
+import { Navigate, Route, Routes, useParams } from "react-router-dom";
+import { useSession } from "./app/SessionProvider";
 import { AccessPage, UserAccessPage } from "./administration/access";
 import { AuditPage } from "./administration/audit";
 import { SettingsPage } from "./administration/settings";
@@ -25,38 +24,22 @@ import { ViewsPage } from "./reports/views";
 import { TeacherPage, TeachersPage } from "./staff/teachers";
 import { StudentsPage } from "./students/directory";
 import { StudentPage } from "./students/profile";
+import { RouteUnavailable } from "./layouts/PageShells";
+import { LoadingState, ErrorState } from "./ui";
+
+function ExamImportRedirect() {
+  const { examId = "" } = useParams();
+  return <Navigate to={`/ecr/import?exam_id=${encodeURIComponent(examId)}`} replace />;
+}
 
 export function App() {
-  const [health, setHealth] = useState<Health | null>(null);
-  const [session, setSession] = useState<Session | null>(null);
-  const [ready, setReady] = useState(false);
-  const [error, setError] = useState("");
-
-  async function refresh() {
-    const nextHealth = await api<Health>("/api/v1/health");
-    setHealth(nextHealth);
-    if (!nextHealth.bootstrapped) {
-      setSession(null);
-      return;
-    }
-    try {
-      setSession(await api<Session>("/api/v1/auth/session"));
-    } catch {
-      setSession(null);
-    }
-  }
-
-  useEffect(() => {
-    refresh()
-      .catch((reason: Error) => setError(reason.message))
-      .finally(() => setReady(true));
-  }, []);
+  const { health, session, ready, error, refresh, can } = useSession();
 
   if (!ready) {
-    return <p className="status">Loading Vay Tutor…</p>;
+    return <LoadingState>Loading Vay Tutor…</LoadingState>;
   }
   if (error) {
-    return <p className="status error">{error}</p>;
+    return <ErrorState message={error} onRetry={() => void refresh()} />;
   }
   if (!health?.bootstrapped) {
     return <SetupPage onReady={refresh} />;
@@ -65,8 +48,6 @@ export function App() {
     return <LoginPage onReady={refresh} />;
   }
 
-  const can = (action: string) => session.actions.includes(action);
-
   return (
     <Shell session={session} onChange={refresh}>
       <Routes>
@@ -74,7 +55,7 @@ export function App() {
         <Route path="/import" element={<Navigate to="/ecr" replace />} />
         <Route path="/ecr" element={can("marksheet.view") ? <ExamRegistersPage canImport={can("marksheet.upload")} /> : <Navigate to="/" replace />} />
         <Route path="/ecr/import" element={can("marksheet.upload") ? <BundleImportPage /> : <Navigate to="/ecr" replace />} />
-        <Route path="/ecr/exams/:examId/import" element={<Navigate to="/ecr/import" replace />} />
+        <Route path="/ecr/exams/:examId/import" element={<ExamImportRedirect />} />
         <Route path="/ecr/:batchId" element={can("marksheet.view") ? <ExamRegisterPage canAdd={can("marksheet.upload")} /> : <Navigate to="/" replace />} />
         <Route path="/marksheets" element={can("marksheet.view") ? <MarksheetsPage canAdd={can("marksheet.upload")} /> : <Navigate to="/" replace />} />
         <Route path="/online-assessments" element={can("marksheet.view") ? <OnlineAssessmentsPage canAdd={can("marksheet.upload")} /> : <Navigate to="/" replace />} />
@@ -144,13 +125,48 @@ export function App() {
         <Route path="/cards" element={can("progress_card.view") ? <CardsPage session={session} /> : <Navigate to="/" replace />} />
         <Route path="/views" element={can("dashboard.view") ? <ViewsPage /> : <Navigate to="/" replace />} />
         <Route path="/students" element={can("student.lookup") ? <StudentsPage session={session} /> : <Navigate to="/" replace />} />
-        <Route path="/students/enquiries" element={can("student.lookup") ? <EnquiriesPage session={session} /> : <Navigate to="/" replace />} />
-        <Route path="/students/enquiries/import" element={can("student.manage") ? <EnquiryImportPage session={session} /> : <Navigate to="/students/enquiries" replace />} />
-        <Route path="/students/enquiries/:enquiryId" element={can("student.lookup") ? <EnquiryPage session={session} /> : <Navigate to="/" replace />} />
-        <Route path="/students/admissions" element={can("student.lookup") ? <AdmissionsPage session={session} /> : <Navigate to="/" replace />} />
-        <Route path="/students/admissions/import" element={can("student.manage") ? <AdmissionImportPage session={session} /> : <Navigate to="/students/admissions" replace />} />
-        <Route path="/students/admissions/new" element={can("student.manage") ? <AdmissionCreatePage /> : <Navigate to="/students/admissions" replace />} />
-        <Route path="/students/admissions/:admissionId" element={can("student.lookup") ? <AdmissionPage session={session} /> : <Navigate to="/" replace />} />
+        <Route
+          path="/students/enquiries"
+          element={can("student.lookup") ? <EnquiriesPage session={session} /> : (
+            <RouteUnavailable eyebrow="Admissions" title="Enquiries unavailable" message="Your account cannot open enquiries. Ask an administrator if you need access." returnTo="/" returnLabel="Back to dashboard" />
+          )}
+        />
+        <Route
+          path="/students/enquiries/import"
+          element={can("student.manage") ? <EnquiryImportPage session={session} /> : (
+            <RouteUnavailable eyebrow="Admissions" title="Import unavailable" message="Your account cannot import enquiries." returnTo="/students/enquiries" returnLabel="Back to enquiries" />
+          )}
+        />
+        <Route
+          path="/students/enquiries/:enquiryId"
+          element={can("student.lookup") ? <EnquiryPage /> : (
+            <RouteUnavailable eyebrow="Admissions" title="Enquiry unavailable" message="Your account cannot open this enquiry." returnTo="/students/enquiries" returnLabel="Back to enquiries" />
+          )}
+        />
+        <Route
+          path="/students/admissions"
+          element={can("student.lookup") ? <AdmissionsPage session={session} /> : (
+            <RouteUnavailable eyebrow="Admissions" title="Admissions unavailable" message="Your account cannot open applications. Ask an administrator if you need access." returnTo="/" returnLabel="Back to dashboard" />
+          )}
+        />
+        <Route
+          path="/students/admissions/import"
+          element={can("student.manage") ? <AdmissionImportPage session={session} /> : (
+            <RouteUnavailable eyebrow="Admissions" title="Import unavailable" message="Your account cannot import applications." returnTo="/students/admissions" returnLabel="Back to admissions" />
+          )}
+        />
+        <Route
+          path="/students/admissions/new"
+          element={can("student.manage") ? <AdmissionCreatePage /> : (
+            <RouteUnavailable eyebrow="Admissions" title="New application unavailable" message="Your account cannot create applications." returnTo="/students/admissions" returnLabel="Back to admissions" />
+          )}
+        />
+        <Route
+          path="/students/admissions/:admissionId"
+          element={can("student.lookup") ? <AdmissionPage /> : (
+            <RouteUnavailable eyebrow="Admissions" title="Application unavailable" message="Your account cannot open this application." returnTo="/students/admissions" returnLabel="Back to admissions" />
+          )}
+        />
         <Route path="/teachers" element={can("user.manage") ? <TeachersPage /> : <Navigate to="/" replace />} />
         <Route path="/teachers/:teacherId" element={can("user.manage") ? <TeacherPage /> : <Navigate to="/" replace />} />
         <Route path="/students/:studentId" element={can("student.lookup") ? <StudentPage /> : <Navigate to="/" replace />} />

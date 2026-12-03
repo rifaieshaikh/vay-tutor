@@ -1,11 +1,13 @@
 import { FormEvent, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import { Pager } from "../academics/lists";
 import { api } from "../api";
 import { notify } from "../notify";
 import { periodLabel } from "../context";
 import { Option, applyScopeChange, clearIncompatible, optionFits, scopeOptions } from "../filters";
 import { Band, BandMark, bandClass, bandStyle } from "../bands";
 import { StudentDialog, moveTab } from "../ui";
+import { RegisterPage } from "../layouts/PageShells";
 
 type Section = { id: string; label: string; students: number; results: number; percentage: number | null; band: string | null; band_name?: string | null; band_place?: string | null; band_color?: string | null; coverage: string; missing?: number; absent?: number; exempt?: number; expected?: number; scored?: number; total?: number; marksheet_ids?: string[] };
 type Standing = {
@@ -204,14 +206,20 @@ function StandingList({ shown, cardSuffix }: { shown: View; cardSuffix: string }
   const [picked, setPicked] = useState(blocks[0]?.id || "");
   const selected = blocks.some((board) => board.id === picked) ? picked : (blocks[0]?.id || "");
   const block = blocks.find((board) => board.id === selected);
-  if (!block) return <p>No students in the safe band in this view yet.</p>;
+  if (!block) {
+    return (
+      <p role="status">
+        No ranked students yet for this scope. Published scored results are ranked by overall percentage (highest first).
+      </p>
+    );
+  }
   const note = block.top_student_count > block.top_students.length ? `${block.top_students.length} of ${block.top_student_count}` : `${block.top_student_count}`;
   return (
     <>
       <GroupBar groups={blocks} selected={selected} onSelect={setPicked} note={note} />
       <div className="table-wrap">
         <table className="people-table">
-          <caption className="sr-only">Highest safe percentages for {block.label || "this view"}, up to 20.</caption>
+          <caption className="sr-only">Highest overall percentages for {block.label || "this view"}, up to 20.</caption>
           <thead><tr><th className="place">#</th><th>Student</th><th>Performance</th><th>Results</th><th>Band</th></tr></thead>
           <tbody>
             {block.top_students.map((item, index) => (
@@ -286,13 +294,7 @@ function AttentionBoards({ shown, cardSuffix, returnTo }: { shown: View; cardSuf
           </table>
         </div>
       )}
-      {pages > 1 ? (
-        <p className="pager">
-          <button type="button" className="quiet" disabled={current <= 1} onClick={() => setPage(current - 1)}>Previous</button>
-          <span>Page {current} of {pages}</span>
-          <button type="button" className="quiet" disabled={current >= pages} onClick={() => setPage(current + 1)}>Next</button>
-        </p>
-      ) : null}
+      <Pager from={from} to={to} total={matched.length} page={current} pages={pages} onPage={setPage} />
     </>
   );
 }
@@ -401,7 +403,7 @@ export function ViewsPage() {
     const { filters: next, cleared } = applyScopeChange(draft, options, key, value);
     setDraft(next);
     setRangeError("");
-    const labels = cleared.map((field) => FILTERS.find(([name]) => name === field)?.[1] || (field === "period" ? "Period" : field)).join(", ");
+    const labels = cleared.map((field) => FILTERS.find(([name]) => name === field)?.[1] || (field === "period" ? "Intake" : field)).join(", ");
     if (labels) notify(value ? `${labels} cleared because it does not belong with that choice.` : `${labels} cleared because All authorized includes each of them.`);
   }
 
@@ -495,7 +497,7 @@ export function ViewsPage() {
   const dirty = FILTER_KEYS.some((key) => (draft[key] || "") !== (filters[key] || ""));
   const scope = scopeOptions(draft, options);
   function chipName(key: string) {
-    return FILTERS.find(([name]) => name === key)?.[1] || (key === "period" ? "Period" : key === "exam_date_from" ? "From" : key === "exam_date_to" ? "To" : "Attempt");
+    return FILTERS.find(([name]) => name === key)?.[1] || (key === "period" ? "Intake" : key === "exam_date_from" ? "From" : key === "exam_date_to" ? "To" : "Attempt");
   }
   const returnTo = encodeURIComponent(`/views?${params.toString()}`);
   const cardQuery = new URLSearchParams();
@@ -513,17 +515,18 @@ export function ViewsPage() {
   }
 
   return (
-    <section className="panel wide academic-page" aria-busy={loading}>
-      <div className="page-title">
-        <div>
-          <p className="eyebrow">Reporting</p>
-          <h1>Academic performance</h1>
-        </div>
-        <div className="actions">
-          <button type="button" className="secondary" onClick={openFilters}>Filters{active.length ? ` (${active.length})` : ""}</button>
+    <RegisterPage
+      className="academic-page"
+      busy={loading}
+      eyebrow="Reporting"
+      title="Academic performance"
+      actions={(
+        <>
+          <button type="button" className="secondary" onClick={openFilters}>More filters{active.length ? ` (${active.length})` : ""}</button>
           <Link className="button secondary" to={`/cards${cardSuffix ? `?${cardSuffix}` : ""}`}>Progress cards</Link>
-        </div>
-      </div>
+        </>
+      )}
+    >
       <nav className="page-tabs" role="tablist" aria-label="Academic level" onKeyDown={(event) => moveTab(event, LEVELS, LEVELS.includes(level as (typeof LEVELS)[number]) ? level as (typeof LEVELS)[number] : "institute", goToLevel)}>
         {LEVELS.map((item) => (
           <button key={item} type="button" role="tab" aria-selected={level === item} onClick={() => goToLevel(item)}>{LEVEL_LABELS[item]}</button>
@@ -556,8 +559,8 @@ export function ViewsPage() {
                 </select>
               </label>
               <label>
-                Period
-                <select aria-label="Period" value={draft.period || ""} onChange={(event) => editDraft("period", event.target.value)}>
+                Intake
+                <select aria-label="Intake" value={draft.period || ""} onChange={(event) => editDraft("period", event.target.value)}>
                   <option value="">All authorized</option>
                   {scope.periodChoices.map((key) => <option key={key} value={key}>{periodLabel(key)}</option>)}
                 </select>
@@ -623,13 +626,19 @@ export function ViewsPage() {
             </nav>
           ) : null}
           {shown.empty ? (
-            <p role="status">{shown.students} student{shown.students === 1 ? "" : "s"} on the imported marklists. No published results match this view.</p>
+            <p role="status">
+              {active.length
+                ? `${shown.students} student${shown.students === 1 ? "" : "s"} in scope, but no published results match the current filters. Try clearing exam dates, attempt, or exam type filters, or choose a different level.`
+                : `${shown.students} student${shown.students === 1 ? "" : "s"} on the imported marklists. No published results match this view yet.`}
+            </p>
+          ) : shown.sections.length === 0 && panel === "comparison" ? (
+            <p role="status">Nothing to compare at this level for the current filters.</p>
           ) : (
             <div className="academic-stats">
               <div><span>Weighted performance</span><strong>{shown.performance.percentage == null ? "—" : `${formatPercent(shown.performance.percentage)}%`}</strong><small>Scored marks ÷ corresponding maxima</small></div>
               <div><span>Students</span><strong>{shown.students}</strong><small>{shown.enrollments} matching enrollments</small></div>
               <div><span>Scored results</span><strong>{shown.performance.scored ?? 0}<small> / {shown.performance.expected ?? 0}</small></strong><small>Expected exams exclude Joined after exam</small></div>
-              <div><span>Incomplete results</span><strong>{(shown.performance.missing || 0) + (shown.performance.absent || 0)}</strong><small>{shown.performance.missing} missing · {shown.performance.absent} absent</small></div>
+              <div><span>Missing or absent</span><strong>{(shown.performance.missing || 0) + (shown.performance.absent || 0)}</strong><small>{shown.performance.missing} missing · {shown.performance.absent} absent</small></div>
               <div><span>Joined after exam</span><strong>{shown.performance.exempt ?? 0}</strong><small>Not counted in expected exams</small></div>
             </div>
           )}
@@ -681,6 +690,6 @@ export function ViewsPage() {
           {panel === "attention" ? <AttentionBoards shown={shown} cardSuffix={cardSuffix} returnTo={returnTo} /> : null}
         </article>
       ) : null}
-    </section>
+    </RegisterPage>
   );
 }

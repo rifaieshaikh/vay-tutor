@@ -773,6 +773,7 @@ async def batch_workspace(
     assessment_status: str = "",
     assessment_subject: str = "",
 ) -> dict:
+    page_size = min(max(page_size, 1), 100)
     user = await current_user(request)
     batch = await _open_batch(request, user, batch_id)
     database = db(request)
@@ -807,6 +808,8 @@ async def batch_workspace(
     if student_state not in {"", "current", "historical"}:
         raise AppError(422, "batch.students", "Enrollment state must be current, historical, or omitted.")
     student_rows.sort(key=lambda item: item["display_name"].casefold())
+    students_current = sum(1 for item in student_rows if not item.get("ended_on"))
+    students_historical = sum(1 for item in student_rows if item.get("ended_on"))
     needle = student_q.casefold().strip()
     if needle:
         student_rows = [
@@ -908,6 +911,8 @@ async def batch_workspace(
             "exam_date": sheet.get("exam_date") or None,
         })
     assessment_rows.sort(key=lambda item: str(item["title"]).casefold())
+    marksheets_total = len(assessment_rows)
+    marksheets_open = sum(1 for item in assessment_rows if item.get("status") in {"draft", "submitted"})
     assessment_needle = assessment_q.casefold().strip()
     if assessment_needle:
         assessment_rows = [item for item in assessment_rows if assessment_needle in str(item["title"]).casefold()]
@@ -918,6 +923,11 @@ async def batch_workspace(
     assessment_items, assessment_total, assessment_number, assessment_pages = _page(
         assessment_rows, assessment_page, page_size
     )
+    teachers_current = len({
+        item["teacher_id"]
+        for item in assignments
+        if item.get("status") == "current" and item.get("teacher_id")
+    })
     return {
         "id": batch["_id"],
         "name": batch.get("name") or "",
@@ -932,6 +942,14 @@ async def batch_workspace(
         "archived": bool(batch.get("archived")),
         "closed": bool(batch.get("closed")),
         "revision": int(batch.get("revision") or 0),
+        "summary": {
+            "students_current": students_current,
+            "students_historical": students_historical,
+            "teachers_current": teachers_current,
+            "subjects": len(curriculum),
+            "marksheets": marksheets_total,
+            "marksheets_open": marksheets_open,
+        },
         "students": {"items": student_items, "total": student_total, "page": student_number, "pages": student_pages},
         "curriculum": curriculum,
         "assignments": assignments,

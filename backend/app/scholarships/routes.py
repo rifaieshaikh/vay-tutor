@@ -88,6 +88,21 @@ def _text(value: str | None, limit: int, field: str) -> str:
     return text
 
 
+def _exam_date(value: str | None) -> str:
+    """A scholarship exam date is blank or a real calendar date written YYYY-MM-DD."""
+    text = (value or "").strip()
+    if not text:
+        return ""
+    try:
+        if len(text) != 10:
+            raise ValueError
+        return datetime.strptime(text, "%Y-%m-%d").date().isoformat()
+    except ValueError:
+        raise AppError(
+            422, "scholarship.exam_date", "Enter the exam date as a real date (YYYY-MM-DD).", field="exam_date"
+        ) from None
+
+
 def _stream(value: str, *, allow_empty: bool = False) -> str:
     from app.scholarships.importing import normalize_stream
 
@@ -394,7 +409,7 @@ async def create_exam(request: Request, body: ExamBody) -> dict:
         "_id": new_id(),
         "institute_id": actor["institute_id"],
         "title": title,
-        "exam_date": _text(body.exam_date, 32, "exam_date"),
+        "exam_date": _exam_date(body.exam_date),
         "notes": _text(body.notes, 500, "notes"),
         **exam_scoring_defaults(),
         "created_at": _now(),
@@ -447,7 +462,7 @@ async def patch_exam(request: Request, exam_id: str, body: ExamPatch) -> dict:
             raise AppError(422, "scholarship.title", "Enter a title.", field="title")
         updates["title"] = title
     if body.exam_date is not None:
-        updates["exam_date"] = _text(body.exam_date, 32, "exam_date")
+        updates["exam_date"] = _exam_date(body.exam_date)
     if body.notes is not None:
         updates["notes"] = _text(body.notes, 500, "notes")
 
@@ -681,7 +696,7 @@ def _apply_defaults_patch(defaults: dict, patch: ImportDefaultsPatch) -> dict:
     if patch.school_name is not None:
         next_defaults["school_name"] = _text(patch.school_name, 160, "school_name")
     if patch.exam_date is not None:
-        next_defaults["exam_date"] = _text(patch.exam_date, 32, "exam_date")
+        next_defaults["exam_date"] = _exam_date(patch.exam_date)
     if patch.class_label is not None:
         next_defaults["class_label"] = _text(patch.class_label, 40, "class_label")
     if patch.stream is not None:
@@ -831,6 +846,45 @@ async def patch_import(request: Request, import_id: str, body: ImportPatch) -> d
     return _import_public(item)
 
 
+def _scholarship_import_impact(item: dict, existing_rows: list[dict]) -> dict:
+    """How many draft entries would be created vs updated — same matching rules as commit."""
+    by_roll = {
+        (row.get("roll_number") or "").casefold(): row
+        for row in existing_rows
+        if (row.get("roll_number") or "").strip()
+    }
+    by_name_school = {
+        ((row.get("name_key") or ""), (row.get("school_name") or "").casefold()): row
+        for row in existing_rows
+    }
+    included = [row for row in (item.get("rows") or []) if row.get("included")]
+    created = 0
+    updated = 0
+    for row in included:
+        key_name = row.get("name_key") or name_key(row.get("name") or "")
+        roll = row.get("roll_number") or ""
+        school = row.get("school_name") or ""
+        match = by_roll.get(roll.casefold()) if roll else None
+        if match is None:
+            match = by_name_school.get((key_name, school.casefold()))
+        if match:
+            updated += 1
+        else:
+            created += 1
+    return {"included": len(included), "created": created, "updated": updated}
+
+
+@router.get("/scholarship-imports/{import_id}/impact")
+async def scholarship_import_impact(request: Request, import_id: str) -> dict:
+    actor = await current_user(request)
+    require(actor, "scholarship.upload", institute_resource(actor))
+    item = await _owned_import(request, actor, import_id)
+    if item.get("state") not in {"needs_review", "committed"}:
+        raise AppError(422, "scholarship.import.locked", "Finish mapping and review before previewing impact.")
+    existing_rows = await db(request).scholarship_entries.find({"exam_id": item["exam_id"]}).to_list(length=5000)
+    return _scholarship_import_impact(item, existing_rows)
+
+
 @router.post("/scholarship-imports/{import_id}/commit")
 async def commit_import(request: Request, import_id: str) -> dict:
     actor = await current_user(request)
@@ -877,7 +931,7 @@ async def commit_import(request: Request, import_id: str) -> dict:
     ]
     if exam_dates:
         await db(request).scholarship_exams.update_one(
-            {"_id": exam_id}, {"$set": {"exam_date": _text(exam_dates[0], 32, "exam_date")}}
+            {"_id": exam_id}, {"$set": {"exam_date": _exam_date(exam_dates[0])}}
         )
 
     existing_rows = await db(request).scholarship_entries.find({"exam_id": exam_id}).to_list(length=5000)

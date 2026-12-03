@@ -2,6 +2,8 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, Session } from "../api";
 import { notify } from "../notify";
+import { askConfirm, Icon } from "../ui";
+import { WizardPage } from "../layouts/PageShells";
 
 type Column = { id: string; sheet: string; label: string; samples: string[]; suggestion: string; target: string };
 type Target = { id: string; label: string };
@@ -400,6 +402,10 @@ export function EnquiryImportPage({ session, kind = "enquiry" }: { session: Sess
   const [params] = useSearchParams();
   const dialogRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
+  const scopeBranch = params.get("branch_id") || "";
+  const scopeCourse = params.get("course_id") || "";
+  const scopeBatch = params.get("batch_id") || "";
+  const scopedPlace = Boolean(scopeBranch || scopeCourse || scopeBatch);
 
   const offeredCourses = courses.filter((course) => (
     !course.archived && offerings.some((item) => item.branch_id === branchId && item.course_id === course.id)
@@ -412,6 +418,12 @@ export function EnquiryImportPage({ session, kind = "enquiry" }: { session: Sess
     return batchBranch === branchId && batchCourse === defaultCourse;
   });
   const batchReady = openBatches.some((batch) => batch.id === batchId);
+
+  function applyPlaceDefaults() {
+    setBranchId(scopeBranch);
+    setDefaultCourse(scopeCourse);
+    setBatchId(admission ? scopeBatch : "");
+  }
 
   async function loadHistory() {
     try {
@@ -477,9 +489,8 @@ export function EnquiryImportPage({ session, kind = "enquiry" }: { session: Sess
     setOperation(null);
     setStep(0);
     setError("");
-    setBranchId("");
-    setDefaultCourse("");
-    setBatchId("");
+    applyPlaceDefaults();
+    setKey(crypto.randomUUID());
     setOpen(true);
   }
 
@@ -495,7 +506,13 @@ export function EnquiryImportPage({ session, kind = "enquiry" }: { session: Sess
   async function removeHistory(item: ImportHistory) {
     if (item.status === "committed") return;
     const label = item.filename || "this import";
-    if (!window.confirm(`Delete ${label} from the import history?`)) return;
+    const ok = await askConfirm({
+      title: "Delete import?",
+      message: `Delete ${label} from the import history?`,
+      confirmLabel: "Delete",
+      destructive: true,
+    });
+    if (!ok) return;
     try {
       await api(`${base}/${item.id}`, { method: "DELETE" });
       if (operation?.id === item.id) {
@@ -521,9 +538,32 @@ export function EnquiryImportPage({ session, kind = "enquiry" }: { session: Sess
       .catch(() => setError("The branch and course list was not loaded."));
   }, [base]);
 
+  const startNew = params.get("new") === "1";
   useEffect(() => {
-    if (params.get("new") === "1") setOpen(true);
-  }, [params]);
+    if (!startNew) return;
+    setOperation(null);
+    setStep(0);
+    setError("");
+    setBranchId(scopeBranch);
+    setDefaultCourse(scopeCourse);
+    setBatchId(admission ? scopeBatch : "");
+    setKey(crypto.randomUUID());
+    setOpen(true);
+  }, [startNew]);
+
+  useEffect(() => {
+    if (!open || operation || !branchId || !defaultCourse || offerings.length === 0) return;
+    const offered = offerings.some((item) => item.branch_id === branchId && item.course_id === defaultCourse);
+    if (!offered) {
+      setDefaultCourse("");
+      setBatchId("");
+    }
+  }, [open, operation, branchId, defaultCourse, offerings]);
+
+  useEffect(() => {
+    if (!open || operation || !admission || !batchId || !branchId || !defaultCourse || batches.length === 0) return;
+    if (!batchReady) setBatchId("");
+  }, [open, operation, admission, batchId, branchId, defaultCourse, batches, batchReady]);
 
   function absorb(next: Operation) {
     setOperation(next);
@@ -668,17 +708,16 @@ export function EnquiryImportPage({ session, kind = "enquiry" }: { session: Sess
   const reached = reachedStep(operation);
 
   return (
-    <section className="panel wide">
-      <div className="page-title">
-        <div>
-          <p className="eyebrow">Admissions</p>
-          <h1>{admission ? "Import applications" : "Import enquiries"}</h1>
-        </div>
-        <div className="actions">
+    <WizardPage
+      eyebrow="Admissions"
+      title={admission ? "Import applications" : "Import enquiries"}
+      actions={(
+        <>
           <button type="button" onClick={openNew}>{admission ? "Import applications" : "Import enquiries"}</button>
           <Link className="button secondary" to={backTo}>{admission ? "Back to admissions" : "Back to enquiries"}</Link>
-        </div>
-      </div>
+        </>
+      )}
+    >
       <p>A saved import stays in this list. You can delete an import that has not been saved.</p>
       {history.length ? (
         <div className="table-wrap">
@@ -725,7 +764,9 @@ export function EnquiryImportPage({ session, kind = "enquiry" }: { session: Sess
       <div ref={dialogRef} className={step === 1 || step === 2 || step === 4 || step === 6 ? "modal sheet-view" : "modal"} role="dialog" aria-modal="true" aria-labelledby="intake-import-title" tabIndex={-1}>
       <div className="modal-head">
         <h2 id="intake-import-title">{operation?.filename || (admission ? "Import applications" : "Import enquiries")}</h2>
-        <button type="button" className="text-button" onClick={closeWizard}>Close</button>
+        <button type="button" className="modal-close" aria-label="Close" title="Close" onClick={closeWizard}>
+          <Icon name="clear" />
+        </button>
       </div>
       <ol className="wizard">
         {STEPS.map((label, index) => (
@@ -738,9 +779,17 @@ export function EnquiryImportPage({ session, kind = "enquiry" }: { session: Sess
       </ol>
       {error ? <p className="error" role="alert">{error}</p> : null}
       {step === 0 ? (
-        <>
-          <p>Supported files: .xlsx and UTF-8 CSV, up to 10 MB, 10,000 data rows, and 20 sheets. <a href={`${base}/template`}>Download a sample template</a>.{operation?.expires_at ? ` This upload expires ${operation.expires_at.slice(0, 10)}.` : ""}</p>
-          <div className="stack">
+        <form
+          className="intake-upload"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const file = new FormData(event.currentTarget).get("file");
+            if (file instanceof File) void upload(file);
+          }}
+        >
+          <p className="meta">Supported files: .xlsx and UTF-8 CSV, up to 10 MB, 10,000 data rows, and 20 sheets. <a href={`${base}/template`}>Download a sample template</a>.{operation?.expires_at ? ` This upload expires ${operation.expires_at.slice(0, 10)}.` : ""}</p>
+          {scopedPlace ? <p className="meta">Defaults from Working in. Change them here if this import belongs somewhere else.</p> : null}
+          <div className="form-grid">
             <label>Branch
               <select aria-label="Branch" value={branchId} onChange={(event) => { setBranchId(event.target.value); setDefaultCourse(""); setBatchId(""); }}>
                 <option value="">Choose a branch</option>
@@ -754,26 +803,22 @@ export function EnquiryImportPage({ session, kind = "enquiry" }: { session: Sess
               </select>
             </label>
             {admission ? (
-              <label>Batch
+              <label className="span-2">Batch
                 <select aria-label="Batch" value={batchId} disabled={!defaultCourse} onChange={(event) => setBatchId(event.target.value)}>
                   <option value="">Choose a batch</option>
                   {openBatches.map((batch) => <option key={batch.id} value={batch.id}>{batch.name}</option>)}
                 </select>
               </label>
             ) : null}
-          </div>
-          {admission && defaultCourse && openBatches.length === 0 ? <p>This course has no open batch at this branch.</p> : null}
-          <form onSubmit={(event) => {
-            event.preventDefault();
-            const file = new FormData(event.currentTarget).get("file");
-            if (file instanceof File) void upload(file);
-          }}>
-            <label>Spreadsheet
+            <label className="span-2">Spreadsheet
               <input name="file" type="file" accept=".xlsx,.csv,text/csv" aria-label="Spreadsheet" required disabled={pending} />
             </label>
+          </div>
+          {admission && defaultCourse && openBatches.length === 0 ? <p>This course has no open batch at this branch.</p> : null}
+          <div className="dialog-actions">
             <button type="submit" disabled={pending || !branchId || !defaultCourse || (admission && !batchReady)}>{pending ? "Reading…" : "Upload and continue"}</button>
-          </form>
-        </>
+          </div>
+        </form>
       ) : null}
       {operation && step === 1 ? (
         <form className="excel-step" onSubmit={async (event) => { event.preventDefault(); const saved = await savePlan(); if (saved) setStep(2); }}>
@@ -1082,6 +1127,6 @@ export function EnquiryImportPage({ session, kind = "enquiry" }: { session: Sess
       </div>
       </div>
       ) : null}
-    </section>
+    </WizardPage>
   );
 }

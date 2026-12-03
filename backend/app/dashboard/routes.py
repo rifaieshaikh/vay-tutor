@@ -180,7 +180,7 @@ async def _rejected_filters(request: Request, user: dict, branch_id: str, course
 
 
 async def _people_metrics(request: Request, user: dict, applied: dict, today: str, scope_note: str) -> list[dict]:
-    from app.admissions.routes import enquiry_next_on
+    from app.admissions.routes import enquiry_next_on, enquiry_status
     from app.intake import applied_intake_course, intake_course_visible
     from app.students.directory import directory_facts, enrollment_status, enrollment_visible
 
@@ -198,7 +198,7 @@ async def _people_metrics(request: Request, user: dict, applied: dict, today: st
     }
     students = {
         "key": "students",
-        "label": "Currently enrolled",
+        "label": "Enrolled",
         "count": len(people),
         "href": _href(
             "/students",
@@ -211,14 +211,16 @@ async def _people_metrics(request: Request, user: dict, applied: dict, today: st
     }
     intake_course, _dropped = applied_intake_course(user["grants"], applied["course_id"])
     follow_ups = 0
+    open_enquiries = 0
     for row in await db(request).enquiries.find({"institute_id": user["institute_id"]}).to_list(length=500):
         course = row.get("course_id") or ""
         if not intake_course_visible(user["grants"], course):
             continue
         if intake_course and course != intake_course:
             continue
-        if row.get("admission_id"):
+        if enquiry_status(row) != "open":
             continue
+        open_enquiries += 1
         next_on = enquiry_next_on(row)
         if next_on and next_on < today:
             follow_ups += 1
@@ -234,8 +236,15 @@ async def _people_metrics(request: Request, user: dict, applied: dict, today: st
     return [
         students,
         {
+            "key": "enquiries",
+            "label": "Open enquiries",
+            "count": open_enquiries,
+            "href": _href("/students/enquiries", course_id=intake_course),
+            "scope": scope_note,
+        },
+        {
             "key": "admissions",
-            "label": "Admissions awaiting enrollment",
+            "label": "Open admissions",
             "count": admissions,
             "href": _href("/students/admissions", status="open", course_id=intake_course),
             "scope": scope_note,
@@ -244,7 +253,7 @@ async def _people_metrics(request: Request, user: dict, applied: dict, today: st
             "key": "follow_ups",
             "label": "Follow-ups due",
             "count": follow_ups,
-            "href": _href("/students/enquiries", follow_up="overdue", course_id=intake_course),
+            "href": _href("/students/enquiries", follow_up="due", course_id=intake_course),
             "scope": scope_note,
         },
     ]
@@ -301,7 +310,7 @@ async def _marksheet_queue(request: Request, user: dict, applied: dict) -> dict:
             oldest = text
     return {
         "key": "marksheets",
-        "label": "Marksheets awaiting review",
+        "label": "Marksheets to review",
         "count": len(sheets),
         "href": _href(
             "/marksheets",
@@ -381,7 +390,7 @@ async def _activity(
             "at": _local_stamp(event.get("at"), zone),
             "href": href,
         })
-        if len(visible) == 8:
+        if len(visible) == 12:
             break
     note = "Enquiry and admission activity follows the course only." if course_only and showed_course_only else ""
     return visible, note

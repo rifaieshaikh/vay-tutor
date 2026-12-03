@@ -324,8 +324,10 @@ def _student(name: str, raw, source_rank, row_number: int, column: int, maximum:
 
 
 def _mark(raw, maximum: int | None) -> tuple[str, float | None]:
+    # Blank cells are "missing" so an existing saved score is preserved (skip).
+    # Explicit A/AB tokens mark absence. Omitted roster members are handled separately.
     if raw is None or (isinstance(raw, str) and not raw.strip()):
-        return "absent", None
+        return "missing", None
     if isinstance(raw, str) and raw.strip().upper() in {"A", "AB"}:
         return "absent", None
     if isinstance(raw, str) and raw.strip().upper() in {"JAE", "EXEMPT"}:

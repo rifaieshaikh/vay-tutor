@@ -1,5 +1,7 @@
 import { FormEvent, useState } from "react";
 import { api } from "../api";
+import { AuthLayout } from "../layouts/PageShells";
+import { Button, Text } from "../ui";
 
 export function SetupPage({ onReady }: { onReady: () => Promise<void> }) {
   const [error, setError] = useState("");
@@ -32,25 +34,26 @@ export function SetupPage({ onReady }: { onReady: () => Promise<void> }) {
 
   if (codes.length) {
     return (
+      <AuthLayout>
       <section className="panel narrow">
-        <h1>Save these recovery codes</h1>
+        <Text role="pageTitle">Save these recovery codes</Text>
         <p>Each code works once if the administrator password is lost. They are not shown again.</p>
         <ul className="codes">
           {codes.map((code) => (
             <li key={code}>{code}</li>
           ))}
         </ul>
-        <button type="button" onClick={() => onReady()}>
-          Continue
-        </button>
+        <Button onClick={() => onReady()}>Continue</Button>
       </section>
+      </AuthLayout>
     );
   }
 
   return (
+    <AuthLayout>
     <section className="panel narrow">
-      <p className="eyebrow">First-time setup</p>
-      <h1>Create the institute</h1>
+      <Text role="eyebrow">First-time setup</Text>
+      <Text role="pageTitle">Create the institute</Text>
       <form onSubmit={submit}>
         <label>
           Institute name
@@ -73,10 +76,9 @@ export function SetupPage({ onReady }: { onReady: () => Promise<void> }) {
           <input name="admin_password" type="password" autoComplete="new-password" required />
         </label>
         {error ? <p className="error">{error}</p> : null}
-        <button type="submit" disabled={pending}>
-          {pending ? "Creating…" : "Create institute"}
-        </button>
+        <Button type="submit" pending={pending} pendingLabel="Creating…">Create institute</Button>
       </form>
     </section>
+    </AuthLayout>
   );
 }
