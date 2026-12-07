@@ -1,12 +1,12 @@
-import { ChangeEvent, FormEvent, useEffect, useRef, useState } from "react";
+import { ChangeEvent, FormEvent, useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { api, Session } from "../api";
 import { notify } from "../notify";
 import { useRecordLabel } from "../orientation";
 import { hasPlaceDetails, Place, PlaceFacts } from "./catalog";
-import { batchState, dateRange, intakeLabel } from "./lists";
+import { dateRange, intakeLabel } from "./lists";
 import { safeAcademicReturn } from "../students";
-import { courseStatus, Icon, Menu, moveTab, RegisterCard, RegisterCardGrid, StudentDialog } from "../ui";
+import { catalogStatus, courseStatus, Icon, Menu, moveTab, StudentDialog } from "../ui";
 import { RecordPage } from "../layouts/PageShells";
 
 type Batch = { id: string; name: string; started_on: string | null; ended_on: string | null; timings: string | null; session_key?: string | null; archived: boolean; closed?: boolean };
@@ -18,7 +18,6 @@ const BRANCH_SECTIONS = ["overview", "courses", "batches", "students"] as const;
 type BranchSection = (typeof BRANCH_SECTIONS)[number];
 
 export function BranchPage({ session }: { session: Session }) {
-  const coursesViewportRef = useRef<HTMLDivElement>(null);
   const { branchId = "" } = useParams();
   const [params, setParams] = useSearchParams();
   const [branch, setBranch] = useState<BranchRecord | null>(null);
@@ -256,35 +255,42 @@ export function BranchPage({ session }: { session: Session }) {
               {canCorrect ? " Offer a course from Actions." : ""}
             </p>
           ) : (
-            <RegisterCardGrid viewportRef={coursesViewportRef} empty={branch.courses.length === 0}>
-              {branch.courses.map((course) => {
-                const courseActive = course.batches.filter((row) => !row.archived && !row.closed).length;
-                return (
-                  <li key={course.id}>
-                    <RegisterCard
-                      to={`/courses/${course.id}`}
-                      tone="open"
-                      status={`${course.batches.length} batch${course.batches.length === 1 ? "" : "es"}`}
-                      title={course.name}
-                      line={courseActive ? `${courseActive} active` : "No active batches"}
-                      footer={canCorrect ? (
-                        <button
-                          type="button"
-                          className="quiet"
-                          onClick={(event) => {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            setAddingFor(course);
-                          }}
-                        >
-                          Add batch
-                        </button>
-                      ) : undefined}
-                    />
-                  </li>
-                );
-              })}
-            </RegisterCardGrid>
+            <div className="table-wrap">
+              <table className="people-table">
+                <caption className="sr-only">Courses offered at this branch</caption>
+                <thead>
+                  <tr>
+                    <th>Course</th>
+                    <th>Batches</th>
+                    <th>Active</th>
+                    {canCorrect ? <th>Actions</th> : null}
+                  </tr>
+                </thead>
+                <tbody>
+                  {branch.courses.map((course) => {
+                    const courseActive = course.batches.filter((row) => !row.archived && !row.closed).length;
+                    return (
+                      <tr key={course.id}>
+                        <td>
+                          <div className="person-cell">
+                            <Link to={`/courses/${course.id}`}>{course.name}</Link>
+                          </div>
+                        </td>
+                        <td>{course.batches.length} batch{course.batches.length === 1 ? "" : "es"}</td>
+                        <td>{courseActive ? `${courseActive} active` : "No active batches"}</td>
+                        {canCorrect ? (
+                          <td>
+                            <button type="button" className="quiet" onClick={() => setAddingFor(course)}>
+                              Add batch
+                            </button>
+                          </td>
+                        ) : null}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           )}
         </>
       ) : null}
@@ -330,7 +336,6 @@ function BranchBatchList({ branchId, batches }: {
   branchName: string;
   batches: Array<Batch & { course: CourseOffer }>;
 }) {
-  const viewportRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
   const [intake, setIntake] = useState("");
@@ -366,29 +371,48 @@ function BranchBatchList({ branchId, batches }: {
         </label>
       </form>
       {batches.length === 0 ? <p>No batches yet.</p> : shown.length === 0 ? <p>No batches match.</p> : (
-        <RegisterCardGrid viewportRef={viewportRef} empty={shown.length === 0}>
-          {shown.map((row) => {
-            const intake = intakeLabel(row.session_key);
-            const intakeShown = intake && intake !== "Not recorded" ? intake : "";
-            const dates = dateRange(row.started_on, row.ended_on);
-            const line = [row.course.name, row.timings].filter(Boolean).join(" · ");
-            const batchReturn = encodeURIComponent(`/institute/branches/${branchId}?section=batches`);
-            const tone = row.archived ? "closed" : row.closed ? "historical" : "active";
-            return (
-              <li key={row.id}>
-                <RegisterCard
-                  to={`/batches/${row.id}?returnTo=${batchReturn}`}
-                  tone={tone}
-                  status={batchState(row)}
-                  title={row.name}
-                  line={line || undefined}
-                  meta={intakeShown || undefined}
-                  footer={dates || undefined}
-                />
-              </li>
-            );
-          })}
-        </RegisterCardGrid>
+        <div className="table-wrap">
+          <table className="people-table">
+            <caption className="sr-only">Batches at this branch</caption>
+            <thead>
+              <tr>
+                <th>Batch</th>
+                <th>Intake</th>
+                <th>Status</th>
+                <th>Dates and schedule</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((row) => {
+                const intake = intakeLabel(row.session_key);
+                const intakeShown = intake && intake !== "Not recorded" ? intake : "";
+                const dates = dateRange(row.started_on, row.ended_on);
+                const batchReturn = encodeURIComponent(`/institute/branches/${branchId}?section=batches`);
+                const rowStatus = catalogStatus(row);
+                return (
+                  <tr key={row.id}>
+                    <td>
+                      <div className="person-cell">
+                        <Link to={`/batches/${row.id}?returnTo=${batchReturn}`}>{row.name}</Link>
+                        <span className="meta">{row.course.name}</span>
+                      </div>
+                    </td>
+                    <td>{intakeShown || "—"}</td>
+                    <td><span className={`status-pill is-${rowStatus.tone}`}>{rowStatus.label}</span></td>
+                    <td>
+                      {dates || row.timings ? (
+                        <div className="person-cell">
+                          {dates ? <span>{dates}</span> : null}
+                          {row.timings ? <span className="meta">{row.timings}</span> : null}
+                        </div>
+                      ) : "—"}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
     </>
   );

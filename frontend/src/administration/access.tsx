@@ -1,9 +1,9 @@
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "../api";
 import { notify } from "../notify";
 import { Option, clearIncompatible, optionFits } from "../filters";
-import { Icon, Menu, moveTab, RegisterCard, RegisterCardGrid, StudentDialog } from "../ui";
+import { Icon, Menu, moveTab, StudentDialog } from "../ui";
 import { RecordPage, RegisterPage } from "../layouts/PageShells";
 
 type UserGrant = { role: string; scope: Record<string, string | null>; unit_ids?: string[] };
@@ -132,7 +132,6 @@ function useAccessOptions() {
 }
 
 export function AccessPage() {
-  const viewportRef = useRef<HTMLDivElement>(null);
   const options = useAccessOptions();
   const [params, setParams] = useSearchParams();
   const query = params.get("q") || "";
@@ -221,41 +220,68 @@ export function AccessPage() {
           <p className="filter-row"><span>{loading ? "Loading roles…" : `${roleRows.length} role${roleRows.length === 1 ? "" : "s"}`}</span></p>
           <p className="meta">A role is the set of permissions. A grant gives that role to one person, in one place. Changing a role does not change grants already given.</p>
           {roleRows.length === 0 && !loading ? <p>No roles yet.</p> : null}
-          <RegisterCardGrid viewportRef={viewportRef} empty={roleRows.length === 0}>
-            {roleRows.map((role) => (
-              <li key={role.id}>
-                <button
-                  type="button"
-                  className="person-card"
-                  data-tone="open"
-                  aria-label={`Edit ${roleLabel(role.name)}`}
-                  onClick={() => setEditingRole(role)}
-                >
-                  <span className="person-card-status">{role.actions.length ? `${role.actions.length} permission${role.actions.length === 1 ? "" : "s"}` : "No permissions"}</span>
-                  <strong className="person-card-name">{roleLabel(role.name)}</strong>
-                  <span className="person-card-course">{role.actions.length ? "Tap to edit permissions" : "Tap to add permissions"}</span>
-                </button>
-              </li>
-            ))}
-          </RegisterCardGrid>
+          {roleRows.length > 0 ? (
+            <div className="table-wrap">
+              <table className="people-table">
+                <caption className="sr-only">Roles and their permissions</caption>
+                <thead>
+                  <tr>
+                    <th>Role</th>
+                    <th>Permissions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {roleRows.map((role) => (
+                    <tr key={role.id}>
+                      <td>
+                        <div className="person-cell">
+                          <button
+                            type="button"
+                            className="quiet"
+                            aria-label={`Edit ${roleLabel(role.name)}`}
+                            onClick={() => setEditingRole(role)}
+                          >
+                            {roleLabel(role.name)}
+                          </button>
+                          <span className="meta">{role.actions.length ? "Edit permissions" : "Add permissions"}</span>
+                        </div>
+                      </td>
+                      <td>{role.actions.length ? `${role.actions.length} permission${role.actions.length === 1 ? "" : "s"}` : "No permissions"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : null}
         </>
       ) : null}
       {tab === "users" ? <p className="filter-row"><span>{loading ? "Loading users…" : `${shown.length} user${shown.length === 1 ? "" : "s"}`}</span></p> : null}
       {tab === "users" && !loading && shown.length === 0 ? <p>{users.length === 0 ? "No users yet." : "No users match these filters."}</p> : null}
-      {tab === "users" ? (
-        <RegisterCardGrid viewportRef={viewportRef} empty={shown.length === 0}>
-          {shown.map((user) => (
-            <li key={user.id}>
-              <RegisterCard
-                to={`/access/${user.id}`}
-                tone="open"
-                status={user.active ? "Active" : "Inactive"}
-                title={user.name}
-                line={user.email}
-              />
-            </li>
-          ))}
-        </RegisterCardGrid>
+      {tab === "users" && shown.length > 0 ? (
+        <div className="table-wrap">
+          <table className="people-table">
+            <caption className="sr-only">Users and their access</caption>
+            <thead>
+              <tr>
+                <th>User</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((user) => (
+                <tr key={user.id}>
+                  <td>
+                    <div className="person-cell">
+                      <Link to={`/access/${user.id}`}>{user.name}</Link>
+                      <span className="meta">{user.email}</span>
+                    </div>
+                  </td>
+                  <td><span className={`status-pill ${user.active ? "is-active" : "is-archived"}`}>{user.active ? "Active" : "Inactive"}</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       ) : null}
       {filtersOpen ? (
         <StudentDialog title="Filters" onClose={() => setFiltersOpen(false)}>

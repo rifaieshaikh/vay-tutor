@@ -6,9 +6,9 @@ import { formatDisplayDate } from "../format";
 import { useUnsaved } from "../guard";
 import { notify } from "../notify";
 import { useRecordLabel } from "../orientation";
-import { FilterActions, Icon, keepPlaceScope, Menu, RadioGroup, RegisterCard, RegisterCardGrid, requestDiscard, scopedNewHref, StudentDialog } from "../ui";
+import { FilterActions, Icon, keepPlaceScope, Menu, RadioGroup, requestDiscard, scopedNewHref, StudentDialog } from "../ui";
 import { AnswerFields, Question } from "./questions";
-import { useViewportPageSize } from "./viewportPage";
+import { useViewportTablePageSize } from "./viewportPage";
 import { RegisterPage } from "../layouts/PageShells";
 
 type CourseOption = { id: string; name: string };
@@ -85,12 +85,12 @@ function followUpWhen(item: Enquiry) {
   return `${formatDisplayDate(item.next_on)} · ${timing}`;
 }
 
-function enquiryTone(item: Enquiry) {
-  if (item.status === "converted" || item.admission_id) return "enrolled";
-  if (item.status === "closed") return "closed";
-  if (item.follow_up_state === "overdue") return "overdue";
-  if (!item.next_on || item.follow_up_state === "today" || item.follow_up_state === "upcoming") return "needs";
-  return "open";
+function enquiryPillClass(item: Enquiry) {
+  if (item.status === "converted" || item.admission_id) return "is-active";
+  if (item.status === "closed") return "is-archived";
+  if (item.follow_up_state === "overdue") return "is-submitted";
+  if (!item.next_on || item.follow_up_state === "today" || item.follow_up_state === "upcoming") return "is-submitted";
+  return "is-draft";
 }
 
 function sortToken(params: URLSearchParams) {
@@ -118,7 +118,7 @@ export function EnquiriesPage({ session }: { session: Session }) {
   const page = Math.max(1, Number(params.get("page")) || 1);
   const canManage = session.actions.includes("student.manage");
   const viewportRef = useRef<HTMLDivElement>(null);
-  const pageSize = useViewportPageSize(viewportRef);
+  const pageSize = useViewportTablePageSize(viewportRef);
   const [items, setItems] = useState<Enquiry[]>([]);
   const [total, setTotal] = useState(0);
   const [pages, setPages] = useState(1);
@@ -337,27 +337,48 @@ export function EnquiriesPage({ session }: { session: Session }) {
       {error ? <p className="error" role="alert">{error}</p> : null}
       {error ? <button type="button" className="secondary" onClick={() => setRevision((value) => value + 1)}>Retry</button> : null}
       {!error && items.length === 0 && !loading ? <p>{localFiltered || courseId ? "No enquiries match." : "No enquiries yet."}</p> : null}
-      <RegisterCardGrid viewportRef={viewportRef} empty={items.length === 0}>
-        {items.map((item) => {
-          const converted = Boolean(item.status === "converted" && item.admission_id);
-          const closed = item.status === "closed";
-          const open = !converted && !closed;
-          const statusLabel = converted ? "Converted" : closed ? "Closed" : (item.stage || "Open");
-          return (
-            <li key={item.id}>
-              <RegisterCard
-                to={enquiryHref(item.id)}
-                tone={enquiryTone(item)}
-                status={statusLabel}
-                title={item.name}
-                line={item.course_name || "Course not recorded"}
-                meta={item.whatsapp || item.email || "No contact"}
-                footer={open ? `Follow-up · ${followUpWhen(item)}` : undefined}
-              />
-            </li>
-          );
-        })}
-      </RegisterCardGrid>
+      <div ref={viewportRef}>
+        {items.length > 0 ? (
+          <div className="table-wrap">
+            <table className="people-table">
+              <caption className="sr-only">Enquiries for the current filters</caption>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Course</th>
+                  <th>Contact</th>
+                  <th>Status</th>
+                  <th>Follow-up</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((item) => {
+                  const converted = Boolean(item.status === "converted" && item.admission_id);
+                  const closed = item.status === "closed";
+                  const open = !converted && !closed;
+                  const statusLabel = converted ? "Converted" : closed ? "Closed" : (item.stage || "Open");
+                  return (
+                    <tr key={item.id}>
+                      <td>
+                        <div className="person-cell">
+                          <Link to={enquiryHref(item.id)}>{item.name}</Link>
+                          {item.reference ? <span className="meta">{item.reference}</span> : null}
+                        </div>
+                      </td>
+                      <td>{item.course_name || "Course not recorded"}</td>
+                      <td>{item.whatsapp || item.email || "No contact"}</td>
+                      <td>
+                        <span className={`status-pill ${enquiryPillClass(item)}`}>{statusLabel}</span>
+                      </td>
+                      <td>{open ? followUpWhen(item) : "—"}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
+      </div>
       {total > 0 ? (
         <Pager
           from={start}

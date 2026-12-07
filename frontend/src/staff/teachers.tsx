@@ -7,7 +7,7 @@ import { Pager, putParam } from "../academics/lists";
 import { RecordPage, RegisterPage } from "../layouts/PageShells";
 import { notify } from "../notify";
 import { safeBatchWorkspace } from "../students";
-import { Icon, Menu, RegisterCard, RegisterCardGrid, StudentDialog } from "../ui";
+import { Icon, Menu, StudentDialog } from "../ui";
 
 type UserGrant = { role: string; scope: Record<string, string | null>; unit_ids?: string[] };
 type Grant = { id: string; role: string; actions: string[]; scope: Record<string, string | null>; unit_ids?: string[]; consequence: string };
@@ -241,30 +241,52 @@ export function TeachersPage() {
         {query ? <button type="button" className="chip-button" onClick={clearSearch}>Search: {query}</button> : null}
       </p>
       {error ? <p className="error" role="alert">{error}</p> : null}
-      <RegisterCardGrid viewportRef={viewportRef} empty={!loading && !error && teachers.length === 0}>
-        {teachers.map((teacher) => {
-          const courses = teacherCourses(teacher.grants || [], catalog);
-          const wide = (teacher.grants || []).some((grant) => grant.role === "teacher" && !grant.scope.course_id);
-          const labels = [...(wide ? ["Every course"] : []), ...courses.map((id) => courseLabel(catalog, id))];
-          return (
-            <li key={teacher.id}>
-              <RegisterCard
-                to={`#teacher-${teacher.id}`}
-                tone={teacher.active ? "active" : "closed"}
-                status={teacher.active ? "Active" : "Inactive"}
-                title={teacher.name}
-                line={teacherContactLine(teacher)}
-                meta={labels.length ? labels.join(", ") : "No preferences yet"}
-                footer="Open details"
-                onClick={(event) => {
-                  event.preventDefault();
-                  setOpenId(teacher.id);
-                }}
-              />
-            </li>
-          );
-        })}
-      </RegisterCardGrid>
+      <div ref={viewportRef}>
+        {teachers.length > 0 ? (
+          <div className="table-wrap">
+            <table className="people-table">
+              <caption className="sr-only">Teachers for the current search</caption>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Contact</th>
+                  <th>Courses</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {teachers.map((teacher) => {
+                  const courses = teacherCourses(teacher.grants || [], catalog);
+                  const wide = (teacher.grants || []).some((grant) => grant.role === "teacher" && !grant.scope.course_id);
+                  const labels = [...(wide ? ["Every course"] : []), ...courses.map((id) => courseLabel(catalog, id))];
+                  return (
+                    <tr key={teacher.id}>
+                      <td>
+                        <div className="person-cell">
+                          <Link
+                            to={`#teacher-${teacher.id}`}
+                            onClick={(event) => {
+                              event.preventDefault();
+                              setOpenId(teacher.id);
+                            }}
+                          >
+                            {teacher.name}
+                          </Link>
+                        </div>
+                      </td>
+                      <td>{teacherContactLine(teacher)}</td>
+                      <td>{labels.length ? labels.join(", ") : "No preferences yet"}</td>
+                      <td>
+                        <span className={teacher.active ? "status-pill is-active" : "status-pill is-archived"}>{teacher.active ? "Active" : "Inactive"}</span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
+      </div>
       {!error && total > 0 ? (
         <Pager from={rangeFrom} to={rangeTo} total={total} page={page} pages={pages} onPage={setPage} />
       ) : null}

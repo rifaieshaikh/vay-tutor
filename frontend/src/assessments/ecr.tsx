@@ -2,12 +2,12 @@ import { FormEvent, useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { useCurriculumKinds, useExamTypes } from "../academics/kinds";
-import { batchState, compareOptional, compareText, FilterActions, ListToolbar, pageOf, Pager, PAGE_SIZE, usePageClamp } from "../academics/lists";
+import { compareOptional, compareText, FilterActions, ListToolbar, pageOf, Pager, PAGE_SIZE, usePageClamp } from "../academics/lists";
 import { formatDisplayDate } from "../format";
 import { notify } from "../notify";
 import { useRecordLabel } from "../orientation";
 import { SyllabusCoverageField, useRootChildConfirm, usePublishedCoverage } from "../academics/syllabus";
-import { assessmentStatus, Icon, Menu, RegisterCard, RegisterCardGrid, StudentDialog } from "../ui";
+import { assessmentStatus, catalogStatus, Icon, Menu, StudentDialog } from "../ui";
 import { RecordPage, RegisterPage } from "../layouts/PageShells";
 
 type BatchRow = {
@@ -92,11 +92,6 @@ function namedChoices(rows: { id: string; name: string }[]) {
 
 function stateLabel(value: string) {
   return STATE_OPTIONS.find(([id]) => id === value)?.[1] || value;
-}
-
-function batchTone(row: { archived: boolean; closed: boolean }) {
-  if (row.archived || row.closed) return "closed";
-  return "active";
 }
 
 function matchesState(row: { archived: boolean; closed: boolean }, state: string) {
@@ -241,20 +236,34 @@ export function ExamRegistersPage({ canImport = false }: { canImport?: boolean }
       />
       {error ? <p className="error" role="alert">{error}</p> : null}
       {rows === null ? null : visible.length === 0 ? <p>{filtered ? "No batches match." : "No batches are available."}</p> : (
-        <RegisterCardGrid empty={false}>
-          {visible.map((row) => (
-            <li key={row.id}>
-              <RegisterCard
-                to={`/ecr/${row.id}`}
-                tone={batchTone(row)}
-                status={batchState(row)}
-                title={row.name}
-                line={[row.branch_name || "Not recorded", row.course_name || "Not recorded"].join(" · ")}
-                footer={row.exam_count === 1 ? "1 exam" : `${row.exam_count} exams`}
-              />
-            </li>
-          ))}
-        </RegisterCardGrid>
+        <div className="table-wrap">
+          <table className="people-table">
+            <caption className="sr-only">Batches with an exam register</caption>
+            <thead>
+              <tr>
+                <th>Batch</th>
+                <th>Branch</th>
+                <th>Course</th>
+                <th>Exams</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visible.map((row) => {
+                const status = catalogStatus(row);
+                return (
+                  <tr key={row.id}>
+                    <td><Link to={`/ecr/${row.id}`}>{row.name}</Link></td>
+                    <td>{row.branch_name || "Not recorded"}</td>
+                    <td>{row.course_name || "Not recorded"}</td>
+                    <td>{row.exam_count === 1 ? "1 exam" : `${row.exam_count} exams`}</td>
+                    <td><span className={`status-pill is-${status.tone}`}>{status.label}</span></td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
       {filtersOpen ? (
         <StudentDialog title="Filters" onClose={() => setFiltersOpen(false)}>
@@ -459,29 +468,41 @@ export function ExamRegisterPage({ canAdd }: { canAdd: boolean }) {
       {error ? <p className="error" role="alert">{error}</p> : null}
       {register && visible.length === 0 ? <p>{chips.length ? "No exams match." : "No exams are recorded for this batch yet."}</p> : null}
       {register && paged.items.length > 0 ? (
-        <RegisterCardGrid empty={false}>
-          {paged.items.map((row) => {
-            const markStatus = assessmentStatus(row.marksheet_status);
-            const meta = [
-              examTypes.find((item) => item.key === row.exam_kind)?.label,
-              row.subject_name || "Subject not recorded",
-              row.scope_label,
-              row.other_batches.length ? `Also ${row.other_batches.map((item) => item.name).join(", ")}` : "",
-            ].filter(Boolean).join(" · ");
-            return (
-              <li key={row.id}>
-                <RegisterCard
-                  to={`/marksheets/${row.marksheet_id}`}
-                  tone={row.marksheet_status || "draft"}
-                  title={row.title}
-                  line={formatDisplayDate(row.exam_date)}
-                  meta={meta || undefined}
-                  footer={markStatus.label}
-                />
-              </li>
-            );
-          })}
-        </RegisterCardGrid>
+        <div className="table-wrap">
+          <table className="people-table">
+            <caption className="sr-only">Exams recorded for this batch</caption>
+            <thead>
+              <tr>
+                <th>Exam</th>
+                <th>Date</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {paged.items.map((row) => {
+                const markStatus = assessmentStatus(row.marksheet_status);
+                const meta = [
+                  examTypes.find((item) => item.key === row.exam_kind)?.label,
+                  row.subject_name || "Subject not recorded",
+                  row.scope_label,
+                  row.other_batches.length ? `Also ${row.other_batches.map((item) => item.name).join(", ")}` : "",
+                ].filter(Boolean).join(" · ");
+                return (
+                  <tr key={row.id}>
+                    <td>
+                      <div className="person-cell">
+                        <Link to={`/marksheets/${row.marksheet_id}`}>{row.title}</Link>
+                        {meta ? <span className="meta">{meta}</span> : null}
+                      </div>
+                    </td>
+                    <td className="nowrap">{formatDisplayDate(row.exam_date)}</td>
+                    <td><span className={`status-pill is-${markStatus.tone}`}>{markStatus.label}</span></td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       ) : null}
       {register && paged.total > 0 ? (
         <Pager

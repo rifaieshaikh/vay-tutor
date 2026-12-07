@@ -1,9 +1,9 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, Session } from "../api";
 import { notify } from "../notify";
-import { keepPlaceScope, RegisterCard, RegisterCardGrid, StudentDialog, useViewportPageSize } from "../ui";
-import { FilterActions, ListToolbar, Pager, TruncationNote, batchState, compareOptional, compareText, dateRange, intakeLabel, pageOf, putParam, readChoice, sortParts, usePageClamp } from "./lists";
+import { catalogStatus, keepPlaceScope, StudentDialog, useViewportTablePageSize } from "../ui";
+import { FilterActions, ListToolbar, Pager, TruncationNote, compareOptional, compareText, dateRange, intakeLabel, pageOf, putParam, readChoice, sortParts, usePageClamp } from "./lists";
 import { RegisterPage } from "../layouts/PageShells";
 import { Notes, Row, byName, useCatalog } from "./catalogShared";
 
@@ -16,16 +16,11 @@ const BATCH_SORTS = [
   ["intake_desc", "Intake, newest"],
 ] as const;
 
-function batchTone(row: Row) {
-  if (row.archived || row.closed) return "closed";
-  return "active";
-}
-
 export function BatchesPage({ session }: { session: Session }) {
   const { catalog, error, reload, setError } = useCatalog();
   const [params, setParams] = useSearchParams();
   const viewportRef = useRef<HTMLDivElement>(null);
-  const pageSize = useViewportPageSize(viewportRef);
+  const pageSize = useViewportTablePageSize(viewportRef);
   const [adding, setAdding] = useState(false);
   const [query, setQuery] = useState(params.get("q") || "");
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -153,31 +148,55 @@ export function BatchesPage({ session }: { session: Session }) {
         filtered={pageFiltered}
       />
       {view.total === 0 ? <p>{pageFiltered || branchId || courseId || period || batchId ? "No batches match." : "No batches yet."}</p> : null}
-      <RegisterCardGrid viewportRef={viewportRef} empty={view.total === 0}>
-        {view.items.map((row) => {
-          const intake = intakeLabel(row.session_key);
-          const intakeShown = intake && intake !== "Not recorded" ? intake : "";
-          const dates = dateRange(row.started_on, row.ended_on);
-          const line = [
-            showBranch && row.branch_id ? branchName(row.branch_id) : "",
-            showCourse && row.course_id ? courseName(row.course_id) : "",
-          ].filter(Boolean).join(" · ");
-          const footer = [dates, row.timings || ""].filter(Boolean).join(" · ");
-          return (
-            <li key={row.id}>
-              <RegisterCard
-                to={batchHref(row)}
-                tone={batchTone(row)}
-                status={batchState(row)}
-                title={row.name}
-                line={line || undefined}
-                meta={intakeShown || undefined}
-                footer={footer || undefined}
-              />
-            </li>
-          );
-        })}
-      </RegisterCardGrid>
+      <div className="person-card-viewport" ref={viewportRef}>
+        {view.total > 0 ? (
+          <div className="table-wrap">
+            <table className="people-table batches-table">
+              <caption className="sr-only">Batches</caption>
+              <thead>
+                <tr>
+                  <th className="batches-primary">Batch</th>
+                  <th className="batches-intake">Intake</th>
+                  <th>Status</th>
+                  <th>Dates and schedule</th>
+                </tr>
+              </thead>
+              <tbody>
+                {view.items.map((row) => {
+                  const intake = intakeLabel(row.session_key);
+                  const intakeShown = intake && intake !== "Not recorded" ? intake : "";
+                  const dates = dateRange(row.started_on, row.ended_on);
+                  const line = [
+                    showBranch && row.branch_id ? branchName(row.branch_id) : "",
+                    showCourse && row.course_id ? courseName(row.course_id) : "",
+                  ].filter(Boolean).join(" · ");
+                  const status = catalogStatus(row);
+                  return (
+                    <tr key={row.id}>
+                      <td>
+                        <div className="person-cell">
+                          <Link to={batchHref(row)}>{row.name}</Link>
+                          {line ? <span className="meta">{line}</span> : null}
+                        </div>
+                      </td>
+                      <td className="batches-intake">{intakeShown || "—"}</td>
+                      <td><span className={`status-pill is-${status.tone}`}>{status.label}</span></td>
+                      <td>
+                        {dates || row.timings ? (
+                          <div className="person-cell">
+                            {dates ? <span>{dates}</span> : null}
+                            {row.timings ? <span className="meta">{row.timings}</span> : null}
+                          </div>
+                        ) : "—"}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
+      </div>
       <Pager from={view.from} to={view.to} total={view.total} page={view.page} pages={view.pages} onPage={(page) => write({ page: page <= 1 ? "" : String(page) }, false)} />
       {adding ? (
         <BatchForm

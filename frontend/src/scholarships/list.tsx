@@ -1,9 +1,9 @@
 import { FormEvent, useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { notify } from "../notify";
 import { formatDisplayDate, formatExamDate, isIsoDate } from "../format";
-import { Button, RegisterCard, RegisterCardGrid, StudentDialog } from "../ui";
+import { Button, StudentDialog } from "../ui";
 import { RegisterPage } from "../layouts/PageShells";
 import { Exam } from "./labels";
 
@@ -66,24 +66,32 @@ export function ScholarshipsPage({ canAdd }: { canAdd: boolean }) {
       ) : items.length === 0 ? (
         <p>No scholarship exams yet.</p>
       ) : (
-        <RegisterCardGrid empty={false}>
-          {items.map((exam) => {
-            const dateLabel = exam.exam_date
-              ? (isIsoDate(exam.exam_date) ? formatDisplayDate(exam.exam_date) : formatExamDate(exam.exam_date))
-              : "No date";
-            return (
-              <li key={exam.id}>
-                <RegisterCard
-                  to={`/scholarship/${exam.id}`}
-                  tone="active"
-                  title={exam.title}
-                  line={dateLabel}
-                  footer={`Qualify ${exam.qualification_percent}%`}
-                />
-              </li>
-            );
-          })}
-        </RegisterCardGrid>
+        <div className="table-wrap">
+          <table className="people-table">
+            <caption className="sr-only">Scholarship exams</caption>
+            <thead>
+              <tr>
+                <th>Exam</th>
+                <th>Date</th>
+                <th>Qualifying</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((exam) => {
+                const dateLabel = exam.exam_date
+                  ? (isIsoDate(exam.exam_date) ? formatDisplayDate(exam.exam_date) : formatExamDate(exam.exam_date))
+                  : "No date";
+                return (
+                  <tr key={exam.id}>
+                    <td><Link to={`/scholarship/${exam.id}`}>{exam.title}</Link></td>
+                    <td className="nowrap">{dateLabel}</td>
+                    <td>{exam.qualification_percent}%</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
       {creating ? (
         <StudentDialog title="New scholarship exam" dirty={Boolean(title || examDate || notes)} onClose={() => setCreating(false)}>

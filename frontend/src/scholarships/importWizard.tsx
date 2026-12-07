@@ -21,6 +21,15 @@ type ImportRow = {
   class_label: string;
   subject_marks: number | null;
   gk_marks: number | null;
+  subject_correct?: number | null;
+  gk_correct?: number | null;
+  moderation?: number | null;
+  subject_moderation_share?: number | null;
+  gk_moderation_share?: number | null;
+  moderated_subject?: number | null;
+  moderated_gk?: number | null;
+  subject_mark_per_question?: number | null;
+  gk_mark_per_question?: number | null;
   total_marks: number | null;
   rank: number | null;
   sheet_id?: string;
@@ -69,7 +78,15 @@ type ImportDraft = {
   rows: ImportRow[];
 };
 
-type Exam = { id: string; title: string; exam_date?: string };
+type Exam = {
+  id: string;
+  title: string;
+  exam_date?: string;
+  subject_max?: number;
+  gk_max?: number;
+  subject_mark_per_question?: number;
+  gk_mark_per_question?: number;
+};
 
 type DraftRow = {
   included: boolean;
@@ -80,7 +97,77 @@ type DraftRow = {
   class_label: string;
   subject_marks: string;
   gk_marks: string;
+  moderation: string;
 };
+
+function splitModeration(moderation: number, subjectPer: number, gkPer: number): [number, number] {
+  const total = Math.max(0, Math.trunc(Number(moderation) || 0));
+  const subjectWeight = Math.max(0, Math.trunc(subjectPer) || 0);
+  const gkWeight = Math.max(0, Math.trunc(gkPer) || 0);
+  const cycle = subjectWeight + gkWeight;
+  if (total <= 0 || cycle <= 0) return [0, 0];
+
+  const fullCycles = Math.trunc(total / cycle);
+  let remainder = total % cycle;
+  let subjectShare = fullCycles * subjectWeight;
+  let gkShare = fullCycles * gkWeight;
+
+  if (remainder === 0) return [subjectShare, gkShare];
+  if (gkWeight && remainder === gkWeight) return [subjectShare, gkShare + gkWeight];
+  if (subjectWeight && remainder === subjectWeight) return [subjectShare + subjectWeight, gkShare];
+
+  if (subjectWeight && remainder >= subjectWeight) {
+    const chunks = Math.trunc(remainder / subjectWeight);
+    subjectShare += chunks * subjectWeight;
+    remainder -= chunks * subjectWeight;
+  }
+  if (gkWeight && remainder >= gkWeight) {
+    const chunks = Math.trunc(remainder / gkWeight);
+    gkShare += chunks * gkWeight;
+    remainder -= chunks * gkWeight;
+  }
+  if (remainder) subjectShare += remainder;
+  return [subjectShare, gkShare];
+}
+
+function moderatedMarksForRow(
+  row: ImportRow,
+  local: DraftRow,
+  exam: Exam | null,
+): {
+  subjectShare: number;
+  gkShare: number;
+  moderatedSubject: number | null;
+  moderatedGk: number | null;
+  total: number | null;
+} {
+  const subjectRaw = local.subject_marks.trim() === "" ? null : Number(local.subject_marks);
+  const gkRaw = local.gk_marks.trim() === "" ? null : Number(local.gk_marks);
+  const moderation = Number(local.moderation || 0);
+  if (subjectRaw == null || Number.isNaN(subjectRaw) || gkRaw == null || Number.isNaN(gkRaw)) {
+    return {
+      subjectShare: row.subject_moderation_share ?? 0,
+      gkShare: row.gk_moderation_share ?? 0,
+      moderatedSubject: row.moderated_subject ?? null,
+      moderatedGk: row.moderated_gk ?? null,
+      total: row.total_marks,
+    };
+  }
+  const subjectPer = row.subject_mark_per_question ?? exam?.subject_mark_per_question ?? 4;
+  const gkPer = row.gk_mark_per_question ?? exam?.gk_mark_per_question ?? 2;
+  const subjectMax = exam?.subject_max ?? 80;
+  const gkMax = exam?.gk_max ?? 20;
+  const [subjectShare, gkShare] = splitModeration(moderation, subjectPer, gkPer);
+  const moderatedSubject = Math.min(subjectRaw + subjectShare, subjectMax);
+  const moderatedGk = Math.min(gkRaw + gkShare, gkMax);
+  return {
+    subjectShare,
+    gkShare,
+    moderatedSubject,
+    moderatedGk,
+    total: moderatedSubject + moderatedGk,
+  };
+}
 
 type SheetForm = {
   included: boolean;
@@ -95,9 +182,12 @@ const FIELD_OPTIONS: { key: string; label: string; required?: boolean; hint?: st
   { key: "phone", label: "Mobile number" },
   { key: "class_label", label: "Class" },
   { key: "stream", label: "Stream" },
+  { key: "subject_correct", label: "Subject correct answers" },
   { key: "subject_marks", label: "Subject marks", hint: "Or map Total/Mark below" },
+  { key: "gk_correct", label: "GK correct answers" },
   { key: "gk_marks", label: "GK marks" },
-  { key: "total_marks", label: "Total / Mark", hint: "Use when the sheet has one marks column" },
+  { key: "moderation", label: "Moderation", hint: "Split across subject/GK by marks per question" },
+  { key: "total_marks", label: "Total / Mark", hint: "Final total, or sole marks column" },
 ];
 
 function mappingReady(mapping: Record<string, string>) {
@@ -141,6 +231,7 @@ function rowFromServer(row: ImportRow): DraftRow {
     class_label: row.class_label || "",
     subject_marks: row.subject_marks == null ? "" : String(row.subject_marks),
     gk_marks: row.gk_marks == null ? "" : String(row.gk_marks),
+    moderation: row.moderation == null ? "0" : String(row.moderation),
   };
 }
 
@@ -257,13 +348,31 @@ export function ScholarshipImportWizardPage() {
         local.stream !== baseline.stream ||
         local.class_label !== baseline.class_label ||
         local.subject_marks !== baseline.subject_marks ||
-        local.gk_marks !== baseline.gk_marks
+        local.gk_marks !== baseline.gk_marks ||
+        local.moderation !== baseline.moderation
       ) {
         return true;
       }
     }
     return false;
   }, [draft, rows]);
+
+  const showSheetColumn = (draft?.sheets?.length || 0) > 1;
+  const showRollColumn = useMemo(
+    () =>
+      Boolean(
+        draft?.rows.some((row) => String(rows[row.id]?.roll_number ?? row.roll_number ?? "").trim()),
+      ),
+    [draft, rows],
+  );
+  const showPhoneColumn = useMemo(
+    () => Boolean(draft?.rows.some((row) => String(rows[row.id]?.phone ?? row.phone ?? "").trim())),
+    [draft, rows],
+  );
+  const showIssuesColumn = useMemo(
+    () => Boolean(draft && (draft.invalid_count > 0 || draft.rows.some((row) => (row.issues || []).length))),
+    [draft],
+  );
 
   const setupDirty = useMemo(() => {
     if (!draft) return false;
@@ -414,6 +523,7 @@ export function ScholarshipImportWizardPage() {
             class_label: local.class_label,
             subject_marks: local.subject_marks,
             gk_marks: local.gk_marks,
+            moderation: local.moderation,
           };
         }),
       };
@@ -738,8 +848,10 @@ export function ScholarshipImportWizardPage() {
                     <tr>
                       <th>Row</th>
                       <th>Name</th>
-                      <th>Mobile</th>
-                      <th>Mark / Total</th>
+                      <th>Subject</th>
+                      <th>GK</th>
+                      <th>Mod</th>
+                      <th>Total</th>
                       <th>Include</th>
                     </tr>
                   </thead>
@@ -748,11 +860,13 @@ export function ScholarshipImportWizardPage() {
                       <tr key={sample.source_row}>
                         <td>{sample.source_row}</td>
                         <td>{mappedSampleValue(activeForm, sample, "name")}</td>
-                        <td>{mappedSampleValue(activeForm, sample, "phone")}</td>
+                        <td>{mappedSampleValue(activeForm, sample, "subject_marks")}</td>
+                        <td>{mappedSampleValue(activeForm, sample, "gk_marks")}</td>
+                        <td>{mappedSampleValue(activeForm, sample, "moderation")}</td>
                         <td>
                           {mappedSampleValue(activeForm, sample, "total_marks") !== "—"
                             ? mappedSampleValue(activeForm, sample, "total_marks")
-                            : mappedSampleValue(activeForm, sample, "subject_marks")}
+                            : "—"}
                         </td>
                         <td>{sample.included ? "Yes" : "No"}</td>
                       </tr>
@@ -776,6 +890,8 @@ export function ScholarshipImportWizardPage() {
               <h2>{draft.filename}</h2>
               <p className="page-lead">
                 {draft.included_count} included · {draft.invalid_count} with issues. Untick Include to ignore a row.
+                {" "}Moderation is split into Adj Subj / Adj GK by marks per question
+                ({exam?.subject_mark_per_question ?? 4}:{exam?.gk_mark_per_question ?? 2}).
                 {dirtyRows ? " · unsaved changes" : saved ? " · saved" : ""}
               </p>
             </div>
@@ -796,23 +912,29 @@ export function ScholarshipImportWizardPage() {
           </div>
 
           <div className="table-wrap">
-            <table className="people-table">
+            <table className="people-table scholarship-import-review">
               <caption className="sr-only">Import review</caption>
               <thead>
                 <tr>
-                  <th>Include</th>
-                  <th>Rank</th>
-                  <th>Sheet</th>
-                  <th>Row</th>
+                  <th className="col-check" scope="col">
+                    <span className="sr-only">Include</span>
+                  </th>
+                  <th className="col-num">#</th>
+                  {showSheetColumn ? <th>Sheet</th> : null}
                   <th>Name</th>
-                  <th>Roll</th>
-                  <th>Mobile</th>
-                  <th>Class</th>
-                  <th>Stream</th>
-                  <th>Subject</th>
-                  <th>GK</th>
-                  <th>Total</th>
-                  <th>Issues</th>
+                  {showRollColumn ? <th>Roll</th> : null}
+                  {showPhoneColumn ? <th>Mobile</th> : null}
+                  <th className="col-class">Class</th>
+                  <th className="col-stream">Stream</th>
+                  <th className="col-mark" title="Imported subject marks">Subj</th>
+                  <th className="col-mark" title="Imported GK marks">GK</th>
+                  <th className="col-mark" title="Moderation from sheet">Mod</th>
+                  <th className="col-mark" title="Moderation added to subject">+S</th>
+                  <th className="col-mark" title="Moderation added to GK">+G</th>
+                  <th className="col-mark" title="Subject after moderation split">Adj S</th>
+                  <th className="col-mark" title="GK after moderation split">Adj G</th>
+                  <th className="col-mark" title="Adjusted subject + GK">Total</th>
+                  {showIssuesColumn ? <th>Issues</th> : null}
                 </tr>
               </thead>
               <tbody>
@@ -822,74 +944,107 @@ export function ScholarshipImportWizardPage() {
                   const issueText = dirtyRows
                     ? ""
                     : (serverById[row.id]?.issues || []).map((item) => item.message).join("; ");
+                  const scored = moderatedMarksForRow(row, local, exam);
                   return (
-                    <tr key={row.id}>
-                      <td>
+                    <tr key={row.id} className={local.included && issueText ? "has-issue" : undefined}>
+                      <td className="col-check">
                         <input
                           type="checkbox"
-                          aria-label={`Include row ${row.source_row}`}
+                          aria-label={`Include ${local.name || `row ${row.source_row}`}`}
                           checked={local.included}
                           onChange={(event) => updateRow(row.id, { included: event.target.checked })}
                         />
                       </td>
-                      <td>{local.included ? row.rank ?? "—" : "—"}</td>
-                      <td>{row.sheet_name || "—"}</td>
-                      <td>{row.source_row}</td>
-                      <td>
+                      <td className="col-num" title={`Excel row ${row.source_row}`}>
+                        {local.included ? row.rank ?? "—" : "—"}
+                      </td>
+                      {showSheetColumn ? <td className="meta">{row.sheet_name || "—"}</td> : null}
+                      <td className="col-name">
                         <input
                           value={local.name}
                           onChange={(event) => updateRow(row.id, { name: event.target.value })}
                           aria-invalid={Boolean(issues.name)}
+                          aria-label={`Name row ${row.source_row}`}
                         />
                       </td>
-                      <td>
-                        <input
-                          value={local.roll_number}
-                          onChange={(event) => updateRow(row.id, { roll_number: event.target.value })}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          value={local.phone}
-                          onChange={(event) => updateRow(row.id, { phone: event.target.value })}
-                          aria-invalid={Boolean(issues.phone)}
-                        />
-                      </td>
-                      <td>
+                      {showRollColumn ? (
+                        <td>
+                          <input
+                            value={local.roll_number}
+                            onChange={(event) => updateRow(row.id, { roll_number: event.target.value })}
+                            aria-label={`Roll row ${row.source_row}`}
+                          />
+                        </td>
+                      ) : null}
+                      {showPhoneColumn ? (
+                        <td>
+                          <input
+                            value={local.phone}
+                            onChange={(event) => updateRow(row.id, { phone: event.target.value })}
+                            aria-invalid={Boolean(issues.phone)}
+                            aria-label={`Mobile row ${row.source_row}`}
+                          />
+                        </td>
+                      ) : null}
+                      <td className="col-class">
                         <input
                           value={local.class_label}
                           onChange={(event) => updateRow(row.id, { class_label: event.target.value })}
+                          aria-label={`Class row ${row.source_row}`}
                         />
                       </td>
-                      <td>
+                      <td className="col-stream">
                         <select
                           value={local.stream}
                           onChange={(event) => updateRow(row.id, { stream: event.target.value })}
                           aria-invalid={Boolean(issues.stream)}
+                          aria-label={`Stream row ${row.source_row}`}
+                          title={local.stream === "commerce" ? "Commerce" : local.stream === "science" ? "Science" : "Stream"}
                         >
                           <option value="">—</option>
-                          <option value="commerce">Commerce</option>
-                          <option value="science">Science</option>
+                          <option value="commerce">Com</option>
+                          <option value="science">Sci</option>
                         </select>
                       </td>
-                      <td>
+                      <td className="col-mark">
                         <input
+                          inputMode="numeric"
                           value={local.subject_marks}
                           onChange={(event) => updateRow(row.id, { subject_marks: event.target.value })}
                           aria-invalid={Boolean(issues.subject_marks)}
-                          style={{ width: "4.5rem" }}
+                          aria-label={`Imported subject marks row ${row.source_row}`}
                         />
                       </td>
-                      <td>
+                      <td className="col-mark">
                         <input
+                          inputMode="numeric"
                           value={local.gk_marks}
                           onChange={(event) => updateRow(row.id, { gk_marks: event.target.value })}
                           aria-invalid={Boolean(issues.gk_marks)}
-                          style={{ width: "4.5rem" }}
+                          aria-label={`Imported GK marks row ${row.source_row}`}
                         />
                       </td>
-                      <td>{row.total_marks ?? "—"}</td>
-                      <td>{local.included && issueText ? issueText : "—"}</td>
+                      <td className="col-mark">
+                        <input
+                          inputMode="numeric"
+                          value={local.moderation}
+                          onChange={(event) => updateRow(row.id, { moderation: event.target.value })}
+                          aria-invalid={Boolean(issues.moderation)}
+                          aria-label={`Moderation row ${row.source_row}`}
+                        />
+                      </td>
+                      <td className="col-mark col-split" title={`+${scored.subjectShare} to subject`}>
+                        {scored.subjectShare ? `+${scored.subjectShare}` : "—"}
+                      </td>
+                      <td className="col-mark col-split" title={`+${scored.gkShare} to GK`}>
+                        {scored.gkShare ? `+${scored.gkShare}` : "—"}
+                      </td>
+                      <td className="col-mark col-adjusted">{scored.moderatedSubject ?? "—"}</td>
+                      <td className="col-mark col-adjusted">{scored.moderatedGk ?? "—"}</td>
+                      <td className="col-mark col-total">{scored.total ?? "—"}</td>
+                      {showIssuesColumn ? (
+                        <td className="col-issues">{local.included && issueText ? issueText : ""}</td>
+                      ) : null}
                     </tr>
                   );
                 })}

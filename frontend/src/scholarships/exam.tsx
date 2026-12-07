@@ -33,6 +33,7 @@ export function ScholarshipExamPage({
     class_label: "",
     subject_marks: "",
     gk_marks: "",
+    moderation: "",
   });
   const [editBusy, setEditBusy] = useState(false);
   const [publishBusy, setPublishBusy] = useState(false);
@@ -42,8 +43,8 @@ export function ScholarshipExamPage({
   const [settingsForm, setSettingsForm] = useState({
     subject_max: "80",
     gk_max: "20",
-    subject_moderation: "0",
-    gk_moderation: "0",
+    subject_mark_per_question: "4",
+    gk_mark_per_question: "2",
     qualification_percent: "60",
   });
   const [phones, setPhones] = useState<Record<string, string>>({});
@@ -111,6 +112,7 @@ export function ScholarshipExamPage({
       class_label: entry.class_label,
       subject_marks: String(entry.subject_marks ?? ""),
       gk_marks: String(entry.gk_marks ?? ""),
+      moderation: String(entry.moderation ?? 0),
     });
   }
 
@@ -119,8 +121,8 @@ export function ScholarshipExamPage({
     setSettingsForm({
       subject_max: String(exam.subject_max ?? 80),
       gk_max: String(exam.gk_max ?? 20),
-      subject_moderation: String(exam.subject_moderation ?? 0),
-      gk_moderation: String(exam.gk_moderation ?? 0),
+      subject_mark_per_question: String(exam.subject_mark_per_question ?? 4),
+      gk_mark_per_question: String(exam.gk_mark_per_question ?? 2),
       qualification_percent: String(exam.qualification_percent ?? 60),
     });
     setSettingsOpen(true);
@@ -135,8 +137,8 @@ export function ScholarshipExamPage({
         body: JSON.stringify({
           subject_max: Number(settingsForm.subject_max),
           gk_max: Number(settingsForm.gk_max),
-          subject_moderation: Number(settingsForm.subject_moderation),
-          gk_moderation: Number(settingsForm.gk_moderation),
+          subject_mark_per_question: Number(settingsForm.subject_mark_per_question),
+          gk_mark_per_question: Number(settingsForm.gk_mark_per_question),
           qualification_percent: Number(settingsForm.qualification_percent),
         }),
       });
@@ -167,6 +169,7 @@ export function ScholarshipExamPage({
           class_label: editForm.class_label,
           subject_marks: Number(editForm.subject_marks),
           gk_marks: Number(editForm.gk_marks),
+          moderation: Number(editForm.moderation || 0),
         }),
       });
       setEditing(null);
@@ -335,7 +338,7 @@ export function ScholarshipExamPage({
           {[
             exam.exam_date ? `Exam date ${formatExamDate(exam.exam_date)}` : "",
             `Qualify at ${exam.qualification_percent}%`,
-            (exam.subject_moderation || exam.gk_moderation) ? `moderation +${exam.subject_moderation}/${exam.gk_moderation}` : "",
+            `split +${exam.subject_mark_per_question}/${exam.gk_mark_per_question} per Q`,
           ].filter(Boolean).join(" · ")}
           {exam.notes ? `. ${exam.notes}` : ""}
         </p>
@@ -384,7 +387,7 @@ export function ScholarshipExamPage({
               <Icon name="edit" />
               <span className="register-bar-action-copy">
                 <strong>Settings</strong>
-                <span>Qualify mark and moderation</span>
+                <span>Max marks, per-question weight, qualify %</span>
               </span>
             </button>
           ) : null}
@@ -479,6 +482,7 @@ export function ScholarshipExamPage({
                   <th>Class</th>
                   <th>Subject</th>
                   <th>GK</th>
+                  <th>Mod</th>
                   <th>Total</th>
                   <th>%</th>
                   <th>Result</th>
@@ -512,6 +516,7 @@ export function ScholarshipExamPage({
                     <td>{entry.class_label || "—"}</td>
                     <td>{entry.moderated_subject ?? entry.subject_marks}</td>
                     <td>{entry.moderated_gk ?? entry.gk_marks}</td>
+                    <td>{entry.moderation ?? 0}</td>
                     <td>{entry.total_marks}</td>
                     <td>{entry.percentage != null ? `${entry.percentage}%` : "—"}</td>
                     <td>{resultLabel(entry.qualified)}</td>
@@ -526,23 +531,33 @@ export function ScholarshipExamPage({
         <div className="stack">
           <p className="meta">Published results can be previewed and sent one student at a time. Sending always opens the marksheet preview first.</p>
           <div className="table-wrap">
-            <table className="people-table">
+            <table className="people-table scholarship-delivery">
               <caption className="sr-only">Scholarship delivery</caption>
               <thead>
                 <tr>
+                  <th className="col-num">#</th>
                   <th>Name</th>
                   <th>Roll</th>
+                  <th className="col-mark">Subj</th>
+                  <th className="col-mark">GK</th>
+                  <th className="col-mark">Total</th>
+                  <th className="col-mark">%</th>
                   <th>Result</th>
                   <th>Phone</th>
-                  <th>Publish · Send</th>
+                  <th>Status</th>
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {entries.map((entry) => (
                   <tr key={entry.id}>
+                    <td className="col-num">{entry.rank ?? "—"}</td>
                     <td>{entry.name}</td>
                     <td>{entry.roll_number || "—"}</td>
+                    <td className="col-mark">{entry.moderated_subject ?? entry.subject_marks ?? "—"}</td>
+                    <td className="col-mark">{entry.moderated_gk ?? entry.gk_marks ?? "—"}</td>
+                    <td className="col-mark col-total">{entry.total_marks ?? "—"}</td>
+                    <td className="col-mark">{entry.percentage != null ? `${entry.percentage}%` : "—"}</td>
                     <td>{resultLabel(entry.qualified)}</td>
                     <td>
                       <input
@@ -550,15 +565,17 @@ export function ScholarshipExamPage({
                         value={phones[entry.id] || ""}
                         onChange={(event) => setPhones((current) => ({ ...current, [entry.id]: event.target.value }))}
                         placeholder="Phone"
-                        style={{ minWidth: "9rem" }}
+                        style={{ minWidth: "8rem" }}
                       />
                     </td>
                     <td>
-                      {entryStatusLabel(entry.status)}
-                      {" · "}
-                      {sendStatusLabel(entry.send_status)}
+                      <span className="meta">
+                        {entryStatusLabel(entry.status)}
+                        {" · "}
+                        {sendStatusLabel(entry.send_status)}
+                      </span>
                       {entry.send_status === "failed" && entry.last_error ? (
-                        <span> — {entry.last_error}</span>
+                        <span className="meta"> — {entry.last_error}</span>
                       ) : null}
                     </td>
                     <td>
@@ -572,7 +589,7 @@ export function ScholarshipExamPage({
                             title={(entry.status || "draft") !== "published" ? "Publish before sending" : undefined}
                             onClick={() => requestSend(entry)}
                           >
-                            {sendingId === entry.id ? "Sending…" : entry.send_status === "sent" ? "Preview and resend" : "Preview and send"}
+                            {sendingId === entry.id ? "Sending…" : entry.send_status === "sent" ? "Resend" : "Send"}
                           </Button>
                         ) : null}
                       </div>
@@ -644,7 +661,7 @@ export function ScholarshipExamPage({
               />
             </label>
             <label>
-              {exam.subject_moderation ? "Subject marks (raw)" : "Subject marks"}
+              Subject marks (raw)
               <input
                 value={editForm.subject_marks}
                 onChange={(event) => setEditForm((current) => ({ ...current, subject_marks: event.target.value }))}
@@ -652,13 +669,26 @@ export function ScholarshipExamPage({
               />
             </label>
             <label>
-              {exam.gk_moderation ? "GK marks (raw)" : "GK marks"}
+              GK marks (raw)
               <input
                 value={editForm.gk_marks}
                 onChange={(event) => setEditForm((current) => ({ ...current, gk_marks: event.target.value }))}
                 required
               />
             </label>
+            <label>
+              Moderation
+              <input
+                type="number"
+                min={0}
+                value={editForm.moderation}
+                onChange={(event) => setEditForm((current) => ({ ...current, moderation: event.target.value }))}
+              />
+            </label>
+            <p className="meta full">
+              Moderation is split across subject/GK by per-question marks
+              ({exam.subject_mark_per_question}:{exam.gk_mark_per_question}).
+            </p>
             <div className="actions">
               <Button variant="secondary" onClick={() => setEditing(null)}>
                 Cancel
@@ -675,7 +705,8 @@ export function ScholarshipExamPage({
         <StudentDialog title="Exam settings" dirty onClose={() => setSettingsOpen(false)}>
           <form className="form-grid" onSubmit={onSaveSettings}>
             <p className="meta full">
-              Table and marksheets show moderated marks. Qualification uses moderated total ÷ (subject max + GK max).
+              Qualification uses moderated total ÷ (subject max + GK max). Moderation comes from each student row
+              (import or edit) and is split by the per-question weights below.
             </p>
             <label>
               Subject max
@@ -698,24 +729,26 @@ export function ScholarshipExamPage({
               />
             </label>
             <label>
-              Subject moderation
+              Subject marks / question
               <input
                 type="number"
-                min={0}
-                value={settingsForm.subject_moderation}
+                min={1}
+                value={settingsForm.subject_mark_per_question}
                 onChange={(event) =>
-                  setSettingsForm((current) => ({ ...current, subject_moderation: event.target.value }))
+                  setSettingsForm((current) => ({ ...current, subject_mark_per_question: event.target.value }))
                 }
                 required
               />
             </label>
             <label>
-              GK moderation
+              GK marks / question
               <input
                 type="number"
-                min={0}
-                value={settingsForm.gk_moderation}
-                onChange={(event) => setSettingsForm((current) => ({ ...current, gk_moderation: event.target.value }))}
+                min={1}
+                value={settingsForm.gk_mark_per_question}
+                onChange={(event) =>
+                  setSettingsForm((current) => ({ ...current, gk_mark_per_question: event.target.value }))
+                }
                 required
               />
             </label>

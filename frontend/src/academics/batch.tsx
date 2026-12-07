@@ -5,7 +5,7 @@ import { notify } from "../notify";
 import { formatDisplayDate } from "../format";
 import { useRecordLabel } from "../orientation";
 import { safeAcademicReturn, safeBatchWorkspace } from "../students";
-import { askConfirm, catalogStatus, Icon, Menu, RegisterCard, RegisterCardGrid, requestDiscard, StudentDialog, moveTab, useViewportPageSize } from "../ui";
+import { askConfirm, assessmentStatus as marksheetStatus, catalogStatus, Icon, Menu, requestDiscard, StudentDialog, moveTab, useViewportTablePageSize } from "../ui";
 import { PublishedSyllabusOutline } from "./syllabus";
 import { dateRange, intakeLabel, Pager } from "./lists";
 import { RecordPage } from "../layouts/PageShells";
@@ -110,7 +110,7 @@ type BatchSection = (typeof SECTIONS)[number];
 
 export function BatchPage({ session }: { session: Session }) {
   const viewportRef = useRef<HTMLDivElement>(null);
-  const pageSize = useViewportPageSize(viewportRef);
+  const pageSize = useViewportTablePageSize(viewportRef);
   const { batchId = "" } = useParams();
   const [params, setParams] = useSearchParams();
   const studentPage = Math.max(1, Number(params.get("student_page")) || 1);
@@ -594,24 +594,42 @@ export function BatchPage({ session }: { session: Session }) {
           </form>
           {board.students.total === 0 ? <p>{studentQuery || studentState ? "No students match." : "No students are enrolled in this batch."}</p> : (
             <>
-              <RegisterCardGrid viewportRef={viewportRef} empty={board.students.items.length === 0}>
-                {board.students.items.map((row) => {
-                  const historical = Boolean(row.ended_on);
-                  const dates = dateRange(row.started_on, row.ended_on);
-                  return (
-                    <li key={row.enrollment_id}>
-                      <RegisterCard
-                        to={`/students?student=${row.id}&${contextQuery(board)}`}
-                        tone={historical ? "closed" : "enrolled"}
-                        status={historical ? "Historical" : "Current"}
-                        title={row.display_name}
-                        line={row.student_code || "No student ID"}
-                        footer={dates || undefined}
-                      />
-                    </li>
-                  );
-                })}
-              </RegisterCardGrid>
+              <div className="person-card-viewport" ref={viewportRef}>
+                {board.students.items.length > 0 ? (
+                  <div className="table-wrap">
+                    <table className="people-table">
+                      <caption className="sr-only">Students enrolled in this batch</caption>
+                      <thead>
+                        <tr>
+                          <th>Student</th>
+                          <th>Enrollment</th>
+                          <th>Dates</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {board.students.items.map((row) => {
+                          const historical = Boolean(row.ended_on);
+                          const dates = dateRange(row.started_on, row.ended_on);
+                          return (
+                            <tr key={row.enrollment_id}>
+                              <td>
+                                <div className="person-cell">
+                                  <Link to={`/students?student=${row.id}&${contextQuery(board)}`}>{row.display_name}</Link>
+                                  <span className="meta">{row.student_code || "No student ID"}</span>
+                                </div>
+                              </td>
+                              <td>
+                                <span className={`status-pill ${historical ? "is-historical" : "is-active"}`}>{historical ? "Historical" : "Current"}</span>
+                              </td>
+                              <td>{dates || "—"}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : null}
+              </div>
               <Pager
                 from={board.students.total === 0 ? 0 : (board.students.page - 1) * pageSize + 1}
                 to={Math.min(board.students.total, (board.students.page - 1) * pageSize + board.students.items.length)}
@@ -651,37 +669,53 @@ export function BatchPage({ session }: { session: Session }) {
             </label>
           </form>
           {visibleAssignments.length === 0 ? <p>{board.assignments.length === 0 ? "No teacher is assigned to this batch." : "No teachers match."}</p> : (
-            <RegisterCardGrid viewportRef={viewportRef} empty={visibleAssignments.length === 0}>
-              {visibleAssignments.map((row) => {
-                const dates = dateRange(row.started_on, row.ended_on);
-                const ended = row.status === "ended";
-                return (
-                  <li key={row.id}>
-                    <RegisterCard
-                      to={`/teachers/${row.teacher_id}?returnTo=${returnTo}`}
-                      tone={ended ? "closed" : "active"}
-                      status={ended ? "Ended" : "Current"}
-                      title={row.teacher_name}
-                      line={[row.subject_name || "Subject not recorded", row.paper_name || "Every paper"].join(" · ")}
-                      meta={dates || undefined}
-                      footer={canAssign && !ended ? (
-                        <button
-                          type="button"
-                          className="quiet"
-                          onClick={(event) => {
-                            event.preventDefault();
-                            event.stopPropagation();
-                            void endAssignment(row);
-                          }}
-                        >
-                          End assignment
-                        </button>
-                      ) : undefined}
-                    />
-                  </li>
-                );
-              })}
-            </RegisterCardGrid>
+            <div className="person-card-viewport" ref={viewportRef}>
+              <div className="table-wrap">
+                <table className="people-table">
+                  <caption className="sr-only">Teachers assigned to this batch</caption>
+                  <thead>
+                    <tr>
+                      <th>Teacher</th>
+                      <th>Subject</th>
+                      <th>Paper</th>
+                      <th>Status</th>
+                      <th>Dates</th>
+                      {canAssign ? <th>Actions</th> : null}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleAssignments.map((row) => {
+                      const dates = dateRange(row.started_on, row.ended_on);
+                      const ended = row.status === "ended";
+                      return (
+                        <tr key={row.id}>
+                          <td>
+                            <div className="person-cell">
+                              <Link to={`/teachers/${row.teacher_id}?returnTo=${returnTo}`}>{row.teacher_name}</Link>
+                            </div>
+                          </td>
+                          <td>{row.subject_name || "Subject not recorded"}</td>
+                          <td>{row.paper_name || "Every paper"}</td>
+                          <td>
+                            <span className={`status-pill ${ended ? "is-historical" : "is-active"}`}>{ended ? "Ended" : "Current"}</span>
+                          </td>
+                          <td>{dates || "—"}</td>
+                          {canAssign ? (
+                            <td>
+                              {!ended ? (
+                                <button type="button" className="quiet" onClick={() => void endAssignment(row)}>
+                                  End assignment
+                                </button>
+                              ) : null}
+                            </td>
+                          ) : null}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           )}
         </>
       ) : null}
@@ -735,24 +769,39 @@ export function BatchPage({ session }: { session: Session }) {
             <button type="submit">Search</button>
           </form>
           {visibleExams.length === 0 ? <p>{assessmentQuery || assessmentStatus || assessmentSubject ? "No exams match." : "No exams are recorded for this batch."}</p> : (
-            <RegisterCardGrid viewportRef={viewportRef} empty={visibleExams.length === 0}>
-              {visibleExams.map((row) => {
-                const sheetStatus = row.marksheet_status || "draft";
-                return (
-                  <li key={row.id}>
-                    <RegisterCard
-                      to={`/marksheets/${row.marksheet_id}?${reportQuery.toString()}&returnTo=${returnTo}`}
-                      tone={sheetStatus}
-                      status={sheetStatus}
-                      title={row.title}
-                      line={row.scope_label}
-                      meta={`${row.attended} / ${row.roster_total} attended`}
-                      footer={formatDisplayDate(row.exam_date)}
-                    />
-                  </li>
-                );
-              })}
-            </RegisterCardGrid>
+            <div className="person-card-viewport" ref={viewportRef}>
+              <div className="table-wrap">
+                <table className="people-table">
+                  <caption className="sr-only">Exams recorded for this batch</caption>
+                  <thead>
+                    <tr>
+                      <th>Exam</th>
+                      <th>Date</th>
+                      <th>Attended</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleExams.map((row) => {
+                      const sheetStatus = marksheetStatus(row.marksheet_status);
+                      return (
+                        <tr key={row.id}>
+                          <td>
+                            <div className="person-cell">
+                              <Link to={`/marksheets/${row.marksheet_id}?${reportQuery.toString()}&returnTo=${returnTo}`}>{row.title}</Link>
+                              {row.scope_label ? <span className="meta">{row.scope_label}</span> : null}
+                            </div>
+                          </td>
+                          <td>{formatDisplayDate(row.exam_date)}</td>
+                          <td>{row.attended} / {row.roster_total}</td>
+                          <td><span className={`status-pill is-${sheetStatus.tone}`}>{sheetStatus.label}</span></td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           )}
         </>
       ) : null}

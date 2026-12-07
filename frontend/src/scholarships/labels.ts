@@ -5,6 +5,8 @@ export type Exam = {
   notes: string;
   subject_max: number;
   gk_max: number;
+  subject_mark_per_question: number;
+  gk_mark_per_question: number;
   subject_moderation: number;
   gk_moderation: number;
   qualification_percent: number;
@@ -22,8 +24,16 @@ export type Entry = {
   class_label: string;
   subject_marks: number;
   gk_marks: number;
+  subject_correct?: number | null;
+  gk_correct?: number | null;
+  moderation?: number | null;
+  subject_moderation_share?: number | null;
+  gk_moderation_share?: number | null;
+  subject_mark_per_question?: number | null;
+  gk_mark_per_question?: number | null;
   moderated_subject?: number | null;
   moderated_gk?: number | null;
+  sheet_total?: number | null;
   total_marks: number;
   percentage?: number | null;
   qualified?: boolean | null;

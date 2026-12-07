@@ -1,7 +1,7 @@
-import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useState } from "react";
 import { api } from "../api";
 import { notify } from "../notify";
-import { askConfirm, Choice, Icon, RegisterCard, RegisterCardGrid, StudentDialog } from "../ui";
+import { askConfirm, Choice, Icon, StudentDialog } from "../ui";
 
 type TypeBody = {
   purpose?: string;
@@ -38,7 +38,6 @@ function purposeLabel(purpose: string | undefined) {
 }
 
 export function CourseAssessmentTypesPanel({ courseId, canEdit }: { courseId: string; canEdit: boolean }) {
-  const viewportRef = useRef<HTMLDivElement>(null);
   const [items, setItems] = useState<CourseAssessmentType[] | null>(null);
   const [error, setError] = useState("");
   const [adding, setAdding] = useState(false);
@@ -190,58 +189,67 @@ export function CourseAssessmentTypesPanel({ courseId, canEdit }: { courseId: st
       {items.length === 0 ? (
         <p>No exam types yet. {canEdit ? "Add types for this course before creating exams." : ""}</p>
       ) : (
-        <RegisterCardGrid viewportRef={viewportRef} empty={items.length === 0}>
-          {items.map((item) => {
-            const meta = [
-              item.type_key,
-              item.weight ? `order ${item.weight}` : "",
-              item.body.duration_minutes ? `${item.body.duration_minutes} min` : "",
-              item.body.attempt_limit ? `${item.body.attempt_limit} attempt${item.body.attempt_limit === 1 ? "" : "s"}` : "",
-            ].filter(Boolean).join(" · ");
-            return (
-              <li key={item.id}>
-                <RegisterCard
-                  to={`#type-${item.id}`}
-                  tone="active"
-                  status={purposeLabel(item.body.purpose)}
-                  title={item.label}
-                  line={meta}
-                  footer={canEdit ? (
-                    <span
-                      className="exam-type-card-actions"
-                      onClick={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                      }}
-                    >
-                      <button
-                        type="button"
-                        className="register-bar-icon"
-                        aria-label={`Edit ${item.label}`}
-                        title="Edit"
-                        disabled={busy}
-                        onClick={() => openEdit(item)}
-                      >
-                        <Icon name="edit" />
-                      </button>
-                      <button
-                        type="button"
-                        className="register-bar-icon"
-                        aria-label={`Delete ${item.label}`}
-                        title="Delete"
-                        disabled={busy}
-                        onClick={() => void removeType(item)}
-                      >
-                        <Icon name="clear" />
-                      </button>
-                    </span>
-                  ) : undefined}
-                  onClick={(event) => event.preventDefault()}
-                />
-              </li>
-            );
-          })}
-        </RegisterCardGrid>
+        <div className="table-wrap">
+          <table className="people-table">
+            <caption className="sr-only">Exam types for this course</caption>
+            <thead>
+              <tr>
+                <th>Exam type</th>
+                <th>Purpose</th>
+                <th>Order</th>
+                <th>Details</th>
+                {canEdit ? <th>Actions</th> : null}
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((item) => {
+                const details = [
+                  item.body.duration_minutes ? `${item.body.duration_minutes} min` : "",
+                  item.body.attempt_limit ? `${item.body.attempt_limit} attempt${item.body.attempt_limit === 1 ? "" : "s"}` : "",
+                ].filter(Boolean).join(" · ");
+                return (
+                  <tr key={item.id} id={`type-${item.id}`}>
+                    <td>
+                      <div className="person-cell">
+                        <strong>{item.label}</strong>
+                        <span className="meta">{item.type_key}</span>
+                      </div>
+                    </td>
+                    <td>{purposeLabel(item.body.purpose)}</td>
+                    <td>{item.weight || "—"}</td>
+                    <td>{details || "—"}</td>
+                    {canEdit ? (
+                      <td>
+                        <span className="exam-type-card-actions">
+                          <button
+                            type="button"
+                            className="register-bar-icon"
+                            aria-label={`Edit ${item.label}`}
+                            title="Edit"
+                            disabled={busy}
+                            onClick={() => openEdit(item)}
+                          >
+                            <Icon name="edit" />
+                          </button>
+                          <button
+                            type="button"
+                            className="register-bar-icon"
+                            aria-label={`Delete ${item.label}`}
+                            title="Delete"
+                            disabled={busy}
+                            onClick={() => void removeType(item)}
+                          >
+                            <Icon name="clear" />
+                          </button>
+                        </span>
+                      </td>
+                    ) : null}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
       {adding ? (
         <StudentDialog title="Add exam type" dirty={Boolean(label.trim())} onClose={() => setAdding(false)}>

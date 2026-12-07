@@ -5,11 +5,11 @@ import { Band, BandFields, bandsPayload, bandsReady, draftsFrom } from "../bands
 import { notify } from "../notify";
 import { useRecordLabel } from "../orientation";
 import { safeAcademicReturn } from "../students";
-import { courseStatus, Icon, Menu, RegisterCard, RegisterCardGrid, StudentDialog, moveTab, useViewportPageSize } from "../ui";
+import { catalogStatus, courseStatus, Icon, Menu, StudentDialog, moveTab, useViewportTablePageSize } from "../ui";
 import { CourseAssessmentTypesPanel } from "./assessmentTypes";
 import { CourseSyllabusPanel } from "./syllabus";
 import { SyllabusState } from "./syllabusTypes";
-import { FilterActions, ListToolbar, Pager, TruncationNote, batchState, compareText, pageOf, putParam, readChoice, sortParts, usePageClamp } from "./lists";
+import { FilterActions, ListToolbar, Pager, TruncationNote, compareText, pageOf, putParam, readChoice, sortParts, usePageClamp } from "./lists";
 import { RecordPage, RegisterPage } from "../layouts/PageShells";
 import { CatalogKind, Notes, Row, byName, useCatalog, CatalogEditor } from "./catalogShared";
 
@@ -20,7 +20,7 @@ export function CoursesPage({ session }: { session: Session }) {
   const { catalog, error, reload, setError } = useCatalog();
   const [params, setParams] = useSearchParams();
   const viewportRef = useRef<HTMLDivElement>(null);
-  const pageSize = useViewportPageSize(viewportRef);
+  const pageSize = useViewportTablePageSize(viewportRef);
   const [addingCourse, setAddingCourse] = useState(false);
   const [courseName, setCourseName] = useState("");
   const [query, setQuery] = useState(params.get("q") || "");
@@ -126,34 +126,52 @@ export function CoursesPage({ session }: { session: Session }) {
         filtered={filtered}
       />
       {view.total === 0 ? <p>{filtered ? "No courses match." : "No courses yet."}</p> : null}
-      <RegisterCardGrid viewportRef={viewportRef} empty={view.total === 0}>
-        {view.items.map((row) => {
-          const branches = branchesFor(row.id);
-          const subjects = byName(catalog.subjects.filter((subject) => subject.course_id === row.id));
-          const offered = branches.length === 0
-            ? "Not offered at a branch yet"
-            : branches.length <= 3
-              ? branches.map((branch) => branch.name).join(", ")
-              : `Offered at ${branches.length} branches`;
-          const curriculum = subjects.length === 0
-            ? "No subjects yet"
-            : subjects.length <= 4
-              ? subjects.map((subject) => subject.name).join(", ")
-              : `${subjects.length} subjects`;
-          return (
-            <li key={row.id}>
-              <RegisterCard
-                to={`/courses/${row.id}`}
-                tone={row.archived ? "closed" : "active"}
-                status={row.archived ? "Archived" : "Active"}
-                title={row.name}
-                line={offered}
-                meta={curriculum}
-              />
-            </li>
-          );
-        })}
-      </RegisterCardGrid>
+      <div className="person-card-viewport" ref={viewportRef}>
+        {view.total > 0 ? (
+          <div className="table-wrap">
+            <table className="people-table">
+              <caption className="sr-only">Courses</caption>
+              <thead>
+                <tr>
+                  <th>Course</th>
+                  <th>Offered at</th>
+                  <th>Subjects</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {view.items.map((row) => {
+                  const branches = branchesFor(row.id);
+                  const subjects = byName(catalog.subjects.filter((subject) => subject.course_id === row.id));
+                  const offered = branches.length === 0
+                    ? "Not offered at a branch yet"
+                    : branches.length <= 3
+                      ? branches.map((branch) => branch.name).join(", ")
+                      : `Offered at ${branches.length} branches`;
+                  const curriculum = subjects.length === 0
+                    ? "No subjects yet"
+                    : subjects.length <= 4
+                      ? subjects.map((subject) => subject.name).join(", ")
+                      : `${subjects.length} subjects`;
+                  const status = courseStatus(row);
+                  return (
+                    <tr key={row.id}>
+                      <td>
+                        <div className="person-cell">
+                          <Link to={`/courses/${row.id}`}>{row.name}</Link>
+                        </div>
+                      </td>
+                      <td>{offered}</td>
+                      <td>{curriculum}</td>
+                      <td><span className={`status-pill is-${status.tone}`}>{status.label}</span></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
+      </div>
       <Pager from={view.from} to={view.to} total={view.total} page={view.page} pages={view.pages} onPage={(page) => write({ page: page <= 1 ? "" : String(page) }, false)} />
       {addingCourse ? (
         <StudentDialog title="Add course" onClose={() => setAddingCourse(false)} dirty={Boolean(courseName.trim())}>
@@ -194,7 +212,6 @@ export function CoursesPage({ session }: { session: Session }) {
 }
 
 export function CoursePage({ session }: { session: Session }) {
-  const offeredViewportRef = useRef<HTMLDivElement>(null);
   const { courseId = "" } = useParams();
   const [params, setParams] = useSearchParams();
   const { catalog, error, correct, reload } = useCatalog();
@@ -491,38 +508,64 @@ export function CoursePage({ session }: { session: Session }) {
         <>
           <h2>Branches</h2>
           {offered.length === 0 ? <p>This course is not offered at a branch yet.</p> : (
-            <RegisterCardGrid viewportRef={offeredViewportRef} empty={offered.length === 0}>
-              {offered.map((branch) => (
-                <li key={branch.id}>
-                  <RegisterCard
-                    to={`/institute/branches/${branch.id}?section=courses`}
-                    tone={branch.archived ? "closed" : "open"}
-                    status={branch.archived ? "Archived" : "Active"}
-                    title={branch.name}
-                  />
-                </li>
-              ))}
-            </RegisterCardGrid>
+            <div className="table-wrap">
+              <table className="people-table">
+                <caption className="sr-only">Branches offering this course</caption>
+                <thead>
+                  <tr>
+                    <th>Branch</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {offered.map((branch) => {
+                    const status = courseStatus(branch);
+                    return (
+                      <tr key={branch.id}>
+                        <td>
+                          <div className="person-cell">
+                            <Link to={`/institute/branches/${branch.id}?section=courses`}>{branch.name}</Link>
+                          </div>
+                        </td>
+                        <td><span className={`status-pill is-${status.tone}`}>{status.label}</span></td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           )}
           <h2>Related batches</h2>
           {relatedBatches.length === 0 ? <p>No batches use this course yet.</p> : (
-            <RegisterCardGrid viewportRef={offeredViewportRef} empty={relatedBatches.length === 0}>
-              {relatedBatches.map((row) => {
-                const branchName = catalog.branches.find((branch) => branch.id === row.branch_id)?.name || "Branch not recorded";
-                const tone = row.archived || row.closed ? "closed" : "active";
-                return (
-                  <li key={row.id}>
-                    <RegisterCard
-                      to={`/batches/${row.id}`}
-                      tone={tone}
-                      status={batchState(row)}
-                      title={row.name}
-                      line={branchName}
-                    />
-                  </li>
-                );
-              })}
-            </RegisterCardGrid>
+            <div className="table-wrap">
+              <table className="people-table">
+                <caption className="sr-only">Batches using this course</caption>
+                <thead>
+                  <tr>
+                    <th>Batch</th>
+                    <th>Branch</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {relatedBatches.map((row) => {
+                    const branchName = catalog.branches.find((branch) => branch.id === row.branch_id)?.name || "Branch not recorded";
+                    const status = catalogStatus(row);
+                    return (
+                      <tr key={row.id}>
+                        <td>
+                          <div className="person-cell">
+                            <Link to={`/batches/${row.id}`}>{row.name}</Link>
+                          </div>
+                        </td>
+                        <td>{branchName}</td>
+                        <td><span className={`status-pill is-${status.tone}`}>{status.label}</span></td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           )}
         </>
       ) : null}

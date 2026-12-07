@@ -4,7 +4,7 @@ import { ListToolbar, Pager } from "../academics/lists";
 import { api, Session } from "../api";
 import { notify } from "../notify";
 import { RegisterPage } from "../layouts/PageShells";
-import { Button, FilterActions, Icon, keepPlaceScope, Menu, RegisterCard, RegisterCardGrid, scopedNewHref, StudentDialog, useViewportPageSize } from "../ui";
+import { Button, FilterActions, Icon, keepPlaceScope, Menu, scopedNewHref, StudentDialog, useViewportTablePageSize } from "../ui";
 import { StudentEnrollment, StudentFilters, recordedName, safeBatchWorkspace, studentRecordHref } from "./links";
 import { StudentDetailDialog } from "./profile";
 
@@ -349,7 +349,7 @@ export function StudentsPage({ session }: { session: Session }) {
   const canMerge = session.actions.includes("catalog.manage");
   const canAdmit = session.actions.includes("student.manage");
   const viewportRef = useRef<HTMLDivElement>(null);
-  const pageSize = useViewportPageSize(viewportRef);
+  const pageSize = useViewportTablePageSize(viewportRef);
   const [query, setQuery] = useState(applied.q);
   const [students, setStudents] = useState<StudentRow[]>([]);
   const [total, setTotal] = useState(0);
@@ -584,21 +584,40 @@ export function StudentsPage({ session }: { session: Session }) {
       <Notes error={error} />
       {error ? <Button variant="secondary" onClick={() => setListNonce((value) => value + 1)}>Retry</Button> : null}
       {!loading && !error && total === 0 ? <p>{pageFiltered || applied.branch_id || applied.course_id || applied.batch_id || period ? "No students match." : "No students yet."}</p> : null}
-      <RegisterCardGrid viewportRef={viewportRef} empty={students.length === 0}>
-        {students.map((row) => (
-          <li key={row.id}>
-            <RegisterCard
-              to={studentRecordHref(row.id, path, applied)}
-              tone={row.archived ? "closed" : "active"}
-              status={personStatus(row.archived)}
-              title={recordedName(row.display_name)}
-              line={row.student_code || "No student ID"}
-              meta={row.contact || "No contact"}
-              footer={enrollmentSummary(row.enrollments)}
-            />
-          </li>
-        ))}
-      </RegisterCardGrid>
+      <div ref={viewportRef}>
+        {students.length > 0 ? (
+          <div className="table-wrap">
+            <table className="people-table directory">
+              <caption className="sr-only">Students for the current filters</caption>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Student ID</th>
+                  <th>Enrollment</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {students.map((row) => (
+                  <tr key={row.id}>
+                    <td className="person">
+                      <div className="person-cell">
+                        <Link to={studentRecordHref(row.id, path, applied)}>{recordedName(row.display_name)}</Link>
+                        <span className="meta">{row.contact || "No contact"}</span>
+                      </div>
+                    </td>
+                    <td>{row.student_code || "No student ID"}</td>
+                    <td className="person">{enrollmentSummary(row.enrollments)}</td>
+                    <td>
+                      <span className={row.archived ? "status-pill is-archived" : "status-pill is-active"}>{personStatus(row.archived)}</span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
+      </div>
       {!error && total > 0 ? (
         <Pager from={rangeFrom} to={rangeTo} total={total} page={page} pages={pages} onPage={setPage} />
       ) : null}

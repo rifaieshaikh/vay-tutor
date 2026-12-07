@@ -18,8 +18,6 @@ export { Menu } from "./Menu";
 export { FilterActions } from "./FilterActions";
 export { keepPlaceScope, scopedNewHref } from "./registerScope";
 export { useViewportPageSize, useViewportTablePageSize } from "./viewportPage";
-export { RegisterCard, RegisterCardGrid, registerCardTone } from "./RegisterCard";
-export type { RegisterCardTone } from "./RegisterCard";
 export { ImportStageNav, IMPORT_STAGES } from "./ImportStageNav";
 export type { ImportStageIndex } from "./ImportStageNav";
 export { ImportImpactPanel } from "./ImportImpact";

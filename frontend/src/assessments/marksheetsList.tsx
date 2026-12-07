@@ -1,8 +1,8 @@
 import { FormEvent, useEffect, useState } from "react";
-import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { CONTEXT_FIELDS, Option, clearDescendants, clearIncompatible, optionFits } from "../filters";
-import { RegisterCard, RegisterCardGrid, StudentDialog } from "../ui";
+import { StudentDialog } from "../ui";
 import { FilterActions, ListToolbar, Pager } from "../academics/lists";
 import { ExamMetadataCreateForm } from "./examMetadata";
 import { RegisterPage } from "../layouts/PageShells";
@@ -319,26 +319,44 @@ export function MarksheetsPage({ canAdd = false }: { canAdd?: boolean }) {
       {error && panel !== "add" ? <p className="error" role="alert">{error}</p> : null}
       {!loading && items.length === 0 ? <p>{chipKeys.length ? "No marksheets match these filters. Clear them to see the full list." : "No marksheets yet."}</p> : null}
       {items.length > 0 ? (
-        <RegisterCardGrid empty={false}>
-          {items.map((sheet) => {
-            const statusLabel = sheetStatusLabel(sheet);
-            const dateLabel = formatDate(sheet.exam_date);
-            const footer = dateLabel && dateLabel !== "—" ? `${statusLabel} · ${dateLabel}` : statusLabel;
-            return (
-              <li key={sheet.id}>
-                <RegisterCard
-                  to={`/marksheets/${sheet.id}${listQuery ? `?${listQuery}` : ""}`}
-                  tone={sheet.status || "draft"}
-                  title={sheet.title}
-                  line={placeFor(sheet) || undefined}
-                  meta={metaFor(sheet) || undefined}
-                  footer={footer}
-                  onClick={() => sessionStorage.setItem("vay-marksheets-scroll", String(window.scrollY))}
-                />
-              </li>
-            );
-          })}
-        </RegisterCardGrid>
+        <div className="table-wrap">
+          <table className="people-table">
+            <caption className="sr-only">Marksheets for the current filters</caption>
+            <thead>
+              <tr>
+                <th>Marksheet</th>
+                <th>Place</th>
+                <th>Status</th>
+                <th>Exam date</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((sheet) => {
+                const place = placeFor(sheet);
+                const meta = metaFor(sheet);
+                const dateLabel = formatDate(sheet.exam_date);
+                return (
+                  <tr key={sheet.id}>
+                    <td>
+                      <div className="person-cell">
+                        <Link
+                          to={`/marksheets/${sheet.id}${listQuery ? `?${listQuery}` : ""}`}
+                          onClick={() => sessionStorage.setItem("vay-marksheets-scroll", String(window.scrollY))}
+                        >
+                          {sheet.title}
+                        </Link>
+                        {meta ? <span className="meta">{meta}</span> : null}
+                      </div>
+                    </td>
+                    <td>{place || "—"}</td>
+                    <td><span className={`status-pill is-${sheet.status || "draft"}`}>{sheetStatusLabel(sheet)}</span></td>
+                    <td className="nowrap">{dateLabel}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       ) : null}
       <Pager from={rangeFrom} to={rangeTo} total={total} page={page} pages={pages} onPage={(nextPage) => write({ ...filters, page: nextPage <= 1 ? "" : String(nextPage) })} />
     </RegisterPage>

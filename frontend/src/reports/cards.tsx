@@ -1,10 +1,9 @@
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, Session } from "../api";
-import { FilterActions, ListToolbar, Pager } from "../academics/lists";
+import { ListToolbar, Pager } from "../academics/lists";
 import { ExamType, useExamTypes } from "../academics/kinds";
 import { Band, BandKey, BandMark, bandClass, bandStyle } from "../bands";
-import { periodLabel } from "../context";
 import { Option, optionFits, scopeOptions } from "../filters";
 import { studentRecordHref } from "../students";
 import { StudentDialog, moveTab } from "../ui";
@@ -349,10 +348,6 @@ function readApplied(params: URLSearchParams) {
   };
 }
 
-function filterDraftFrom(params: URLSearchParams) {
-  return Object.fromEntries(FILTER_KEYS.map((key) => [key, params.get(key) || ""])) as Record<(typeof FILTER_KEYS)[number], string>;
-}
-
 function stashListFilters(params: URLSearchParams) {
   const saved: Record<string, string> = {};
   for (const key of LIST_PARAM_KEYS) {
@@ -399,8 +394,6 @@ export function CardsPage({ session }: { session: Session }) {
   const [exportJob, setExportJob] = useState<ExportJob | null>(null);
   const [exporting, setExporting] = useState(false);
   const [query, setQuery] = useState(applied.q);
-  const [filtersOpen, setFiltersOpen] = useState(false);
-  const [filterDraft, setFilterDraft] = useState(() => filterDraftFrom(params));
   const [optionsError, setOptionsError] = useState("");
   const [optionsAttempt, setOptionsAttempt] = useState(0);
   const [panel, setPanel] = useState("subjects");
@@ -637,78 +630,6 @@ export function CardsPage({ session }: { session: Session }) {
     write(next);
   }
 
-  function openFilters() {
-    setFilterDraft(filterDraftFrom(params));
-    setFiltersOpen(true);
-  }
-
-  function editDraft(key: string, value: string) {
-    setFilterDraft((current) => {
-      const next = { ...current, [key]: value };
-      if (key === "branch_id") {
-        next.course_id = "";
-        next.batch_id = "";
-        next.period = "";
-      }
-      if (key === "course_id") {
-        next.batch_id = "";
-        next.period = "";
-      }
-      if (key === "period") {
-        const batch = (options.batch || []).find((item) => item.id === current.batch_id);
-        if (value && batch?.parents?.session_key !== value) next.batch_id = "";
-      }
-      return next;
-    });
-  }
-
-  function applyFilters(event: FormEvent) {
-    event.preventDefault();
-    const next = new URLSearchParams(params);
-    next.delete("page");
-    next.delete("student");
-    for (const key of FILTER_KEYS) {
-      if (filterDraft[key]) next.set(key, filterDraft[key]);
-      else next.delete(key);
-    }
-    if (!filterDraft.batch_id && isExamSort(sort)) {
-      next.delete("sort");
-      next.delete("direction");
-    }
-    write(next);
-    setFiltersOpen(false);
-  }
-
-  function removeFilter(key: string) {
-    if (key === "q") setQuery("");
-    const next = new URLSearchParams(params);
-    next.delete("page");
-    next.delete("student");
-    next.delete(key);
-    if (key === "branch_id") {
-      next.delete("course_id");
-      next.delete("batch_id");
-      next.delete("period");
-    }
-    if (key === "course_id") {
-      next.delete("batch_id");
-      next.delete("period");
-    }
-    if ((key === "batch_id" || key === "branch_id" || key === "course_id") && isExamSort(sort)) {
-      next.delete("sort");
-      next.delete("direction");
-    }
-    write(next);
-  }
-
-  function clearFilters() {
-    setQuery("");
-    const next = new URLSearchParams();
-    if (sort !== "name" && !isExamSort(sort)) next.set("sort", sort);
-    if (direction !== (sort === "name" ? "asc" : "desc") && !isExamSort(sort)) next.set("direction", direction);
-    write(next);
-  }
-
   function cardHref(student: Student, enrollment: EnrollmentCard) {
     const next = new URLSearchParams();
     const ret = params.get("returnTo");
@@ -787,15 +708,6 @@ export function CardsPage({ session }: { session: Session }) {
   const canSheet = session.actions.includes("export.xlsx");
   const rangeFrom = total === 0 ? 0 : (page - 1) * 8 + 1;
   const rangeTo = Math.min(total, (page - 1) * 8 + students.length);
-  const draftScope = scopeOptions(filterDraft, options);
-  const chips: { key: string; label: string }[] = [];
-  if (applied.q) chips.push({ key: "q", label: `Search: ${applied.q}` });
-  if (applied.branch_id) chips.push({ key: "branch_id", label: `Branch: ${optionLabel("branch", applied.branch_id) || "Selected"}` });
-  if (applied.course_id) chips.push({ key: "course_id", label: `Course: ${optionLabel("course", applied.course_id) || "Selected"}` });
-  if (applied.period) chips.push({ key: "period", label: `Intake: ${periodLabel(applied.period)}` });
-  if (applied.batch_id) chips.push({ key: "batch_id", label: `Batch: ${optionLabel("batch", applied.batch_id) || "Selected"}` });
-  const filtered = chips.length > 0;
-
   if (studentId) {
     const allResults = shown?.results || [];
     const memberships = (shown?.enrollments || []).filter((item) => item.batch_id);
@@ -1122,12 +1034,7 @@ export function CardsPage({ session }: { session: Session }) {
         direction={direction}
         directionLabels={directionLabelsFor(sort)}
         onDirection={chooseDirection}
-        onOpenFilters={openFilters}
         summary={loading ? "Loading students…" : error ? "Students could not be loaded." : total === 0 ? "0 students" : `${rangeFrom}–${rangeTo} of ${total}`}
-        chips={chips}
-        onRemove={removeFilter}
-        onClear={clearFilters}
-        filtered={filtered}
       />
       {optionsError ? <p className="error" role="alert">{optionsError} <button type="button" className="quiet" onClick={() => setOptionsAttempt((value) => value + 1)}>Try again</button></p> : null}
       {error ? <p className="error" role="alert">{error}</p> : null}
@@ -1142,9 +1049,9 @@ export function CardsPage({ session }: { session: Session }) {
       ) : null}
       {!loading && total === 0 ? (
         <p role="status">
-          {filtered
-            ? "No students match this search and scope. Widen the branch, course, batch, or intake filters, or clear search."
-            : "No students in this scope yet. Choose a branch and course in the toolbar, or open Students to enroll someone."}
+          {applied.q || applied.branch_id || applied.course_id || applied.batch_id || applied.period
+            ? "No students match this search and place. Widen Working in, or clear search."
+            : "No students in this scope yet. Choose a place under Working in, or open Students to enroll someone."}
         </p>
       ) : null}
       {!loading && total > 0 && students.length === 0 ? <p role="status">No students on this page.</p> : null}
@@ -1215,37 +1122,6 @@ export function CardsPage({ session }: { session: Session }) {
       ) : null}
       {!error && total > 0 ? (
         <Pager from={rangeFrom} to={rangeTo} total={total} page={page} pages={pages} onPage={setPage} />
-      ) : null}
-      {filtersOpen ? (
-        <StudentDialog title="Filters" onClose={() => setFiltersOpen(false)}>
-          <form className="form-grid" onSubmit={applyFilters}>
-            <label>Branch
-              <select aria-label="Branch" value={filterDraft.branch_id} onChange={(event) => editDraft("branch_id", event.target.value)}>
-                <option value="">Any branch</option>
-                {(options.branch || []).map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
-              </select>
-            </label>
-            <label>Course
-              <select aria-label="Course" value={filterDraft.course_id} onChange={(event) => editDraft("course_id", event.target.value)}>
-                <option value="">Any course</option>
-                {draftScope.courses.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
-              </select>
-            </label>
-            <label>Intake
-              <select aria-label="Intake" value={filterDraft.period} onChange={(event) => editDraft("period", event.target.value)}>
-                <option value="">Any intake</option>
-                {draftScope.periodChoices.map((key) => <option key={key} value={key}>{periodLabel(key)}</option>)}
-              </select>
-            </label>
-            <label>Batch
-              <select aria-label="Batch" value={filterDraft.batch_id} onChange={(event) => editDraft("batch_id", event.target.value)}>
-                <option value="">Any batch</option>
-                {draftScope.batches.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
-              </select>
-            </label>
-            <FilterActions onReset={() => setFilterDraft({ branch_id: "", course_id: "", batch_id: "", period: "" })} onClose={() => setFiltersOpen(false)} />
-          </form>
-        </StudentDialog>
       ) : null}
     </RegisterPage>
   );

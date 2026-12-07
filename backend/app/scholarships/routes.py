@@ -23,6 +23,7 @@ from app.scholarships.importing import (
     GK_MAX,
     SUBJECT_MAX,
     assign_ranks_to_entries,
+    assign_ranks_to_rows,
     flatten_sheet_rows,
     inspect_workbook_sheets,
     rebuild_sheet_rows,
@@ -53,9 +54,12 @@ class ExamPatch(BaseModel):
     notes: str | None = None
     subject_max: int | None = None
     gk_max: int | None = None
+    subject_mark_per_question: int | None = None
+    gk_mark_per_question: int | None = None
+    qualification_percent: int | None = None
+    # Accepted but ignored — moderation is per student from the sheet / entry edit.
     subject_moderation: int | None = None
     gk_moderation: int | None = None
-    qualification_percent: int | None = None
 
 
 class EntryPatch(BaseModel):
@@ -66,6 +70,9 @@ class EntryPatch(BaseModel):
     class_label: str | None = None
     subject_marks: int | None = None
     gk_marks: int | None = None
+    subject_correct: int | None = None
+    gk_correct: int | None = None
+    moderation: int | None = None
     phone: str | None = None
 
 
@@ -167,8 +174,10 @@ def _exam_public(row: dict, entry_count: int = 0) -> dict:
         "notes": row.get("notes") or "",
         "subject_max": settings["subject_max"],
         "gk_max": settings["gk_max"],
-        "subject_moderation": settings["subject_moderation"],
-        "gk_moderation": settings["gk_moderation"],
+        "subject_mark_per_question": settings["subject_mark_per_question"],
+        "gk_mark_per_question": settings["gk_mark_per_question"],
+        "subject_moderation": 0,
+        "gk_moderation": 0,
         "qualification_percent": settings["qualification_percent"],
         "entry_count": entry_count,
         "created_at": row.get("created_at").isoformat() if row.get("created_at") else None,
@@ -194,8 +203,16 @@ def _entry_public(row: dict) -> dict:
         "class_label": row.get("class_label") or "",
         "subject_marks": raw_subject,
         "gk_marks": raw_gk,
+        "subject_correct": row.get("subject_correct"),
+        "gk_correct": row.get("gk_correct"),
+        "moderation": int(row.get("moderation") or 0),
+        "subject_moderation_share": row.get("subject_moderation_share"),
+        "gk_moderation_share": row.get("gk_moderation_share"),
+        "subject_mark_per_question": row.get("subject_mark_per_question"),
+        "gk_mark_per_question": row.get("gk_mark_per_question"),
         "moderated_subject": moderated_subject,
         "moderated_gk": moderated_gk,
+        "sheet_total": row.get("sheet_total"),
         "total_marks": row.get("total_marks"),
         "percentage": row.get("percentage"),
         "qualified": row.get("qualified"),
@@ -233,6 +250,7 @@ def _sheet_public(sheet: dict) -> dict:
         "header_row": sheet.get("header_row"),
         "column_mapping": mapping,
         "suggested_mapping": sheet.get("suggested_mapping") or {},
+        "mark_weights": sheet.get("mark_weights") or {},
         "defaults": _import_defaults(sheet.get("defaults")),
         "setup_ready": sheet_setup_ready(sheet),
         "raw_row_count": len(sheet.get("raw_rows") or []),
@@ -301,16 +319,23 @@ def _score_fields_for_entry(entry: dict, exam: dict) -> dict:
     mode = infer_marks_mode(
         subject_marks=entry.get("subject_marks"),
         gk_marks=entry.get("gk_marks"),
-        total_marks=entry.get("total_marks"),
+        total_marks=entry.get("sheet_total") if entry.get("sheet_total") is not None else entry.get("total_marks"),
         marks_mode=entry.get("marks_mode"),
     )
-    raw_total = entry.get("total_marks") if mode == "total" else None
+    raw_total = None
+    if mode == "total":
+        raw_total = entry.get("sheet_total")
+        if raw_total is None:
+            raw_total = entry.get("total_marks")
     return score_entry(
         entry.get("subject_marks") or 0,
         entry.get("gk_marks") or 0,
         exam,
         marks_mode=mode,
         raw_total=raw_total,
+        moderation=entry.get("moderation") or 0,
+        subject_mark_per_question=entry.get("subject_mark_per_question"),
+        gk_mark_per_question=entry.get("gk_mark_per_question"),
     )
 
 
@@ -332,6 +357,11 @@ async def _recompute_exam_results(request: Request, exam_id: str, exam: dict | N
             {
                 "$set": {
                     "marks_mode": row.get("marks_mode"),
+                    "moderation": row.get("moderation") or 0,
+                    "subject_moderation_share": row.get("subject_moderation_share"),
+                    "gk_moderation_share": row.get("gk_moderation_share"),
+                    "subject_mark_per_question": row.get("subject_mark_per_question"),
+                    "gk_mark_per_question": row.get("gk_mark_per_question"),
                     "moderated_subject": row.get("moderated_subject"),
                     "moderated_gk": row.get("moderated_gk"),
                     "total_marks": row.get("total_marks"),
@@ -478,17 +508,25 @@ async def patch_exam(request: Request, exam_id: str, body: ExamPatch) -> dict:
             raise AppError(422, "scholarship.gk_max", "GK max must be at least 1.", field="gk_max")
         settings["gk_max"] = int(body.gk_max)
         scoring_changed = True
-    if body.subject_moderation is not None:
-        if body.subject_moderation < 0:
+    if body.subject_mark_per_question is not None:
+        if body.subject_mark_per_question < 1:
             raise AppError(
-                422, "scholarship.subject_moderation", "Moderation cannot be negative.", field="subject_moderation"
+                422,
+                "scholarship.subject_mark_per_question",
+                "Subject marks per question must be at least 1.",
+                field="subject_mark_per_question",
             )
-        settings["subject_moderation"] = int(body.subject_moderation)
+        settings["subject_mark_per_question"] = int(body.subject_mark_per_question)
         scoring_changed = True
-    if body.gk_moderation is not None:
-        if body.gk_moderation < 0:
-            raise AppError(422, "scholarship.gk_moderation", "Moderation cannot be negative.", field="gk_moderation")
-        settings["gk_moderation"] = int(body.gk_moderation)
+    if body.gk_mark_per_question is not None:
+        if body.gk_mark_per_question < 1:
+            raise AppError(
+                422,
+                "scholarship.gk_mark_per_question",
+                "GK marks per question must be at least 1.",
+                field="gk_mark_per_question",
+            )
+        settings["gk_mark_per_question"] = int(body.gk_mark_per_question)
         scoring_changed = True
     if body.qualification_percent is not None:
         if body.qualification_percent < 0 or body.qualification_percent > 100:
@@ -500,6 +538,9 @@ async def patch_exam(request: Request, exam_id: str, body: ExamPatch) -> dict:
             )
         settings["qualification_percent"] = int(body.qualification_percent)
         scoring_changed = True
+    # Exam-level moderation is no longer applied; keep stored values at 0.
+    settings["subject_moderation"] = 0
+    settings["gk_moderation"] = 0
 
     if scoring_changed:
         updates.update(settings)
@@ -555,6 +596,9 @@ class ImportRowPatch(BaseModel):
     class_label: str | None = None
     subject_marks: int | float | str | None = None
     gk_marks: int | float | str | None = None
+    subject_correct: int | float | str | None = None
+    gk_correct: int | float | str | None = None
+    moderation: int | float | str | None = None
 
 
 class ImportDefaultsPatch(BaseModel):
@@ -781,7 +825,14 @@ async def patch_import(request: Request, import_id: str, body: ImportPatch) -> d
     for sheet in sheets:
         current = by_id[sheet["id"]]
         if sheet["id"] in rebuild_ids:
-            current = rebuild_sheet_rows(current, subject_max=subject_max, gk_max=gk_max)
+            current = rebuild_sheet_rows(
+                current,
+                subject_max=subject_max,
+                gk_max=gk_max,
+                qualification_percent=exam_settings["qualification_percent"],
+                subject_mark_per_question=exam_settings["subject_mark_per_question"],
+                gk_mark_per_question=exam_settings["gk_mark_per_question"],
+            )
         next_sheets.append(current)
 
     flat_rows = flatten_sheet_rows(next_sheets)
@@ -807,6 +858,12 @@ async def patch_import(request: Request, import_id: str, body: ImportPatch) -> d
                 row["subject_marks"] = patch.subject_marks
             if patch.gk_marks is not None:
                 row["gk_marks"] = patch.gk_marks
+            if patch.subject_correct is not None:
+                row["subject_correct"] = patch.subject_correct
+            if patch.gk_correct is not None:
+                row["gk_correct"] = patch.gk_correct
+            if patch.moderation is not None:
+                row["moderation"] = patch.moderation
             defaults = next(
                 (
                     sheet.get("defaults") or {}
@@ -816,7 +873,11 @@ async def patch_import(request: Request, import_id: str, body: ImportPatch) -> d
                 {},
             )
             by_row[patch.id] = revalidate_row(
-                row, defaults, subject_max=subject_max, gk_max=gk_max
+                row,
+                defaults,
+                subject_max=subject_max,
+                gk_max=gk_max,
+                qualification_percent=exam_settings["qualification_percent"],
             )
         # Write row edits back into their sheets.
         sheet_rows: dict[str, list] = {sheet["id"]: [] for sheet in next_sheets}
@@ -827,7 +888,8 @@ async def patch_import(request: Request, import_id: str, body: ImportPatch) -> d
                 clean = {k: v for k, v in updated.items() if k not in {"sheet_id", "sheet_name"}}
                 sheet_rows[sid].append(clean)
         for sheet in next_sheets:
-            sheet["rows"] = assign_ranks_to_entries(sheet_rows.get(sheet["id"], []))
+            # Keep per-row included flags from the patch (entries helper forces included=True).
+            sheet["rows"] = assign_ranks_to_rows(sheet_rows.get(sheet["id"], []))
         flat_rows = flatten_sheet_rows(next_sheets)
 
     active = [sheet for sheet in next_sheets if sheet.get("included", True)]
@@ -929,10 +991,20 @@ async def commit_import(request: Request, import_id: str) -> dict:
         for sheet in active
         if (sheet.get("defaults") or {}).get("exam_date")
     ]
+    exam_updates: dict = {}
     if exam_dates:
-        await db(request).scholarship_exams.update_one(
-            {"_id": exam_id}, {"$set": {"exam_date": _exam_date(exam_dates[0])}}
-        )
+        exam_updates["exam_date"] = _exam_date(exam_dates[0])
+    for sheet in active:
+        weights = sheet.get("mark_weights") or {}
+        if weights.get("subject"):
+            exam_updates["subject_mark_per_question"] = int(weights["subject"])
+        if weights.get("gk"):
+            exam_updates["gk_mark_per_question"] = int(weights["gk"])
+        if exam_updates.get("subject_mark_per_question") and exam_updates.get("gk_mark_per_question"):
+            break
+    if exam_updates:
+        await db(request).scholarship_exams.update_one({"_id": exam_id}, {"$set": exam_updates})
+        exam.update(exam_updates)
 
     existing_rows = await db(request).scholarship_entries.find({"exam_id": exam_id}).to_list(length=5000)
     by_roll = {
@@ -961,7 +1033,10 @@ async def commit_import(request: Request, import_id: str) -> dict:
             raw_gk,
             exam,
             marks_mode=row.get("marks_mode"),
-            raw_total=row.get("total_marks"),
+            raw_total=row.get("sheet_total") if row.get("marks_mode") == "total" else None,
+            moderation=row.get("moderation") or 0,
+            subject_mark_per_question=row.get("subject_mark_per_question"),
+            gk_mark_per_question=row.get("gk_mark_per_question"),
         )
         fields = {
             "name": row.get("name") or "",
@@ -972,6 +1047,9 @@ async def commit_import(request: Request, import_id: str) -> dict:
             "class_label": row.get("class_label") or "",
             "subject_marks": raw_subject,
             "gk_marks": raw_gk,
+            "subject_correct": row.get("subject_correct"),
+            "gk_correct": row.get("gk_correct"),
+            "sheet_total": row.get("sheet_total"),
             **scored,
             "rank": row.get("rank"),
             "status": "draft",
@@ -1076,6 +1154,22 @@ async def patch_entry(request: Request, entry_id: str, body: EntryPatch) -> dict
         updates["gk_marks"] = _marks(body.gk_marks, "GK marks", settings["gk_max"])
         if entry.get("marks_mode") == "total":
             updates["marks_mode"] = "components"
+    if body.subject_correct is not None:
+        if body.subject_correct < 0:
+            raise AppError(
+                422, "scholarship.subject_correct", "Correct answers cannot be negative.", field="subject_correct"
+            )
+        updates["subject_correct"] = int(body.subject_correct)
+    if body.gk_correct is not None:
+        if body.gk_correct < 0:
+            raise AppError(422, "scholarship.gk_correct", "Correct answers cannot be negative.", field="gk_correct")
+        updates["gk_correct"] = int(body.gk_correct)
+    if body.moderation is not None:
+        if body.moderation < 0:
+            raise AppError(422, "scholarship.moderation", "Moderation cannot be negative.", field="moderation")
+        updates["moderation"] = int(body.moderation)
+        if entry.get("marks_mode") == "total":
+            updates["marks_mode"] = "components"
     if body.phone is not None:
         if body.phone.strip():
             phone = _valid_phone(body.phone)
@@ -1085,7 +1179,8 @@ async def patch_entry(request: Request, entry_id: str, body: EntryPatch) -> dict
             updates["phone"] = ""
             updates["phone_key"] = ""
 
-    if "subject_marks" in updates or "gk_marks" in updates:
+    score_fields = {"subject_marks", "gk_marks", "moderation", "total_marks", "marks_mode"}
+    if score_fields & set(updates):
         merged = {**entry, **updates}
         updates.update(_score_fields_for_entry(merged, exam))
 
@@ -1096,7 +1191,7 @@ async def patch_entry(request: Request, entry_id: str, body: EntryPatch) -> dict
         return _entry_public(entry)
     await db(request).scholarship_entries.update_one({"_id": entry_id}, {"$set": updates})
     entry.update(updates)
-    if "subject_marks" in updates or "gk_marks" in updates or "total_marks" in updates:
+    if score_fields & set(updates):
         await _recompute_exam_results(request, entry["exam_id"], exam)
         entry = await _owned_entry(request, actor, entry_id)
     return _entry_public(entry)

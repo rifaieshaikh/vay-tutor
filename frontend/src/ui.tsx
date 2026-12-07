@@ -30,9 +30,6 @@ export {
   scopedNewHref,
   useViewportPageSize,
   useViewportTablePageSize,
-  RegisterCard,
-  RegisterCardGrid,
-  registerCardTone,
   ImportStageNav,
   IMPORT_STAGES,
   ImportImpactPanel,
@@ -40,4 +37,4 @@ export {
   catalogStatus,
   courseStatus,
 } from "./kit";
-export type { ButtonVariant, TextRole, RadioOption, ImportStageIndex, StatusInfo, StatusTone, RegisterCardTone, ChoiceOption } from "./kit";
+export type { ButtonVariant, TextRole, RadioOption, ImportStageIndex, StatusInfo, StatusTone, ChoiceOption } from "./kit";

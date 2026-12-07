@@ -10,9 +10,9 @@ import { useUnsaved } from "../guard";
 import { notify } from "../notify";
 import { useRecordLabel } from "../orientation";
 import { AcademicRecord, BLOOD_GROUPS, EMPTY_RECORD, GENDERS } from "../records";
-import { Choice, FilterActions, Icon, keepPlaceScope, Menu, moveTab, RegisterCard, RegisterCardGrid, requestDiscard, scopedNewHref, StudentDialog } from "../ui";
+import { Choice, FilterActions, Icon, keepPlaceScope, Menu, moveTab, requestDiscard, scopedNewHref, StudentDialog } from "../ui";
 import { AnswerFields, Question } from "./questions";
-import { useViewportPageSize } from "./viewportPage";
+import { useViewportTablePageSize } from "./viewportPage";
 import { RegisterPage } from "../layouts/PageShells";
 
 type CourseOption = { id: string; name: string };
@@ -126,6 +126,13 @@ function admissionTone(item: Admission) {
   return "open";
 }
 
+function admissionPillClass(tone: string) {
+  if (tone === "enrolled" || tone === "ready") return "is-active";
+  if (tone === "closed") return "is-archived";
+  if (tone === "needs") return "is-submitted";
+  return "is-draft";
+}
+
 function sortToken(params: URLSearchParams) {
   const sort = params.get("sort") || "created";
   const direction = params.get("direction") || "desc";
@@ -160,7 +167,7 @@ export function AdmissionsPage({ session }: { session: Session }) {
   const page = Math.max(1, Number(params.get("page")) || 1);
   const canManage = session.actions.includes("student.manage");
   const viewportRef = useRef<HTMLDivElement>(null);
-  const pageSize = useViewportPageSize(viewportRef);
+  const pageSize = useViewportTablePageSize(viewportRef);
   const [items, setItems] = useState<Admission[]>([]);
   const [total, setTotal] = useState(0);
   const [pages, setPages] = useState(1);
@@ -356,25 +363,46 @@ export function AdmissionsPage({ session }: { session: Session }) {
       {error ? <p className="error" role="alert">{error}</p> : null}
       {error ? <button type="button" className="secondary" onClick={() => setRevision((value) => value + 1)}>Retry</button> : null}
       {!error && items.length === 0 && !loading ? <p>{localFiltered || branchId || courseId || batchId ? "No applications match." : "No applications yet."}</p> : null}
-      <RegisterCardGrid viewportRef={viewportRef} empty={items.length === 0}>
-        {items.map((item) => {
-          const tone = admissionTone(item);
-          const open = tone === "open" || tone === "needs" || tone === "ready";
-          return (
-            <li key={item.id}>
-              <RegisterCard
-                to={admissionHref(item.id)}
-                tone={tone}
-                status={stageLabel(item)}
-                title={item.name}
-                line={item.course_name || "Course not recorded"}
-                meta={item.phone || item.email || "No contact"}
-                footer={open ? (item.next_action || "Needs attention") : undefined}
-              />
-            </li>
-          );
-        })}
-      </RegisterCardGrid>
+      <div ref={viewportRef}>
+        {items.length > 0 ? (
+          <div className="table-wrap">
+            <table className="people-table">
+              <caption className="sr-only">Applications for the current filters</caption>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Course</th>
+                  <th>Contact</th>
+                  <th>Stage</th>
+                  <th>Next step</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((item) => {
+                  const tone = admissionTone(item);
+                  const open = tone === "open" || tone === "needs" || tone === "ready";
+                  return (
+                    <tr key={item.id}>
+                      <td>
+                        <div className="person-cell">
+                          <Link to={admissionHref(item.id)}>{item.name}</Link>
+                          {item.reference ? <span className="meta">{item.reference}</span> : null}
+                        </div>
+                      </td>
+                      <td>{item.course_name || "Course not recorded"}</td>
+                      <td>{item.phone || item.email || "No contact"}</td>
+                      <td>
+                        <span className={`status-pill ${admissionPillClass(tone)}`}>{stageLabel(item)}</span>
+                      </td>
+                      <td>{open ? (item.next_action || "Needs attention") : "—"}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
+      </div>
       {total > 0 ? (
         <Pager
           from={start}

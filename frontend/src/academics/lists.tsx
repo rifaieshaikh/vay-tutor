@@ -104,10 +104,10 @@ export function ListToolbar({
   onOpenFilters,
   actions,
   summary,
-  chips,
+  chips = [],
   onRemove,
   onClear,
-  filtered,
+  filtered = false,
 }: {
   title?: string;
   searchLabel: string;
@@ -121,13 +121,13 @@ export function ListToolbar({
   direction?: "asc" | "desc";
   directionLabels?: readonly [string, string];
   onDirection?: (value: "asc" | "desc") => void;
-  onOpenFilters: () => void;
+  onOpenFilters?: () => void;
   actions?: ReactNode;
   summary?: string;
-  chips: { key: string; label: string }[];
-  onRemove: (key: string) => void;
-  onClear: () => void;
-  filtered: boolean;
+  chips?: { key: string; label: string }[];
+  onRemove?: (key: string) => void;
+  onClear?: () => void;
+  filtered?: boolean;
 }) {
   const [sortOpen, setSortOpen] = useState(false);
   function submit(event: FormEvent) {
@@ -198,15 +198,17 @@ export function ListToolbar({
               </>
             ) : null}
           </Menu>
-          <button
-            type="button"
-            className={filtered ? "register-bar-icon is-active" : "register-bar-icon"}
-            aria-label="Filters"
-            title="Filters"
-            onClick={() => { setSortOpen(false); onOpenFilters(); }}
-          >
-            <Icon name="filter" />
-          </button>
+          {onOpenFilters ? (
+            <button
+              type="button"
+              className={filtered ? "register-bar-icon is-active" : "register-bar-icon"}
+              aria-label="Filters"
+              title="Filters"
+              onClick={() => { setSortOpen(false); onOpenFilters(); }}
+            >
+              <Icon name="filter" />
+            </button>
+          ) : null}
         </div>
         {actions ? <div className="register-bar-actions">{actions}</div> : null}
       </form>
@@ -214,9 +216,9 @@ export function ListToolbar({
         <p className="filter-row">
           {summary ? <span role="status">{summary}</span> : null}
           {chips.map((chip) => (
-            <button key={chip.key} type="button" className="chip-button" onClick={() => onRemove(chip.key)}>{chip.label}</button>
+            <button key={chip.key} type="button" className="chip-button" onClick={() => onRemove?.(chip.key)}>{chip.label}</button>
           ))}
-          {filtered ? <button type="button" className="quiet" onClick={onClear}>Clear filters</button> : null}
+          {filtered && onClear ? <button type="button" className="quiet" onClick={onClear}>Clear filters</button> : null}
         </p>
       ) : null}
     </>

@@ -1,8 +1,8 @@
 import { ChangeEvent, FormEvent, useEffect, useRef, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, Session } from "../api";
 import { useRecordLabel } from "../orientation";
-import { Icon, keepPlaceScope, Menu, RegisterCard, RegisterCardGrid, StudentDialog, useViewportPageSize } from "../ui";
+import { courseStatus, Icon, keepPlaceScope, Menu, StudentDialog, useViewportTablePageSize } from "../ui";
 import { FilterActions, ListToolbar, Pager, TruncationNote, compareText, pageOf, putParam, readChoice, sortParts, usePageClamp } from "./lists";
 import { RegisterPage } from "../layouts/PageShells";
 import { Notes, byName, useCatalog } from "./catalogShared";
@@ -59,7 +59,7 @@ export function InstitutePage({ session }: { session: Session }) {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const viewportRef = useRef<HTMLDivElement>(null);
-  const pageSize = useViewportPageSize(viewportRef);
+  const pageSize = useViewportTablePageSize(viewportRef);
   const { catalog, error } = useCatalog();
   const [institute, setInstitute] = useState<InstituteRecord | null>(null);
   const [editingInstitute, setEditingInstitute] = useState(false);
@@ -210,25 +210,42 @@ export function InstitutePage({ session }: { session: Session }) {
       </details>
       <TruncationNote truncated={catalog.truncated} />
       {view.total === 0 ? <p>{pageFiltered || scopedEmpty ? "No branches match." : "No branches yet."}</p> : null}
-      <RegisterCardGrid viewportRef={viewportRef} empty={view.total === 0}>
-        {view.items.map((row) => {
-          const courses = coursesFor(row.id);
-          const line = courses.length === 0
-            ? "No courses offered"
-            : `${courses.length} ${courses.length === 1 ? "course" : "courses"}`;
-          return (
-            <li key={row.id}>
-              <RegisterCard
-                to={`/institute/branches/${row.id}?returnTo=${encodeURIComponent(listPath())}`}
-                tone={row.archived ? "closed" : "active"}
-                status={row.archived ? "Archived" : "Active"}
-                title={row.name}
-                line={line}
-              />
-            </li>
-          );
-        })}
-      </RegisterCardGrid>
+      <div className="person-card-viewport" ref={viewportRef}>
+        {view.total > 0 ? (
+          <div className="table-wrap">
+            <table className="people-table">
+              <caption className="sr-only">Branches</caption>
+              <thead>
+                <tr>
+                  <th>Branch</th>
+                  <th>Courses</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {view.items.map((row) => {
+                  const courses = coursesFor(row.id);
+                  const line = courses.length === 0
+                    ? "No courses offered"
+                    : `${courses.length} ${courses.length === 1 ? "course" : "courses"}`;
+                  const rowStatus = courseStatus(row);
+                  return (
+                    <tr key={row.id}>
+                      <td>
+                        <div className="person-cell">
+                          <Link to={`/institute/branches/${row.id}?returnTo=${encodeURIComponent(listPath())}`}>{row.name}</Link>
+                        </div>
+                      </td>
+                      <td>{line}</td>
+                      <td><span className={`status-pill is-${rowStatus.tone}`}>{rowStatus.label}</span></td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : null}
+      </div>
       <Pager from={view.from} to={view.to} total={view.total} page={view.page} pages={view.pages} onPage={(page) => write({ page: page <= 1 ? "" : String(page) }, false)} />
       {editingInstitute ? <InstituteEditor institute={institute} onClose={() => setEditingInstitute(false)} onSaved={setInstitute} /> : null}
       {adding ? (

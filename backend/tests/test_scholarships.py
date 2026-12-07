@@ -128,28 +128,48 @@ def test_caption_for_qualified_and_not():
 
 
 def test_score_entry_moderation_and_threshold():
+    from app.scholarships.scoring import split_moderation
+
+    # Cycle rule with subject=4, GK=2.
+    assert split_moderation(2, 4, 2) == (0, 2)
+    assert split_moderation(4, 4, 2) == (4, 0)
+    assert split_moderation(6, 4, 2) == (4, 2)
+    assert split_moderation(8, 4, 2) == (4, 4)
+    assert split_moderation(10, 4, 2) == (8, 2)
+    assert split_moderation(12, 4, 2) == (8, 4)
+
     exam = {
         "subject_max": 80,
         "gk_max": 20,
-        "subject_moderation": 5,
-        "gk_moderation": 2,
+        "subject_mark_per_question": 4,
+        "gk_mark_per_question": 2,
         "qualification_percent": 60,
     }
-    scored = score_entry(78, 18, exam, marks_mode="components")
-    assert scored["moderated_subject"] == 80  # clamped
-    assert scored["moderated_gk"] == 20  # clamped
+    scored = score_entry(78, 18, exam, marks_mode="components", moderation=8)
+    assert scored["subject_moderation_share"] == 4
+    assert scored["gk_moderation_share"] == 4
+    assert scored["moderated_subject"] == 80  # clamped 78+4
+    assert scored["moderated_gk"] == 20  # clamped 18+4
     assert scored["total_marks"] == 100
     assert scored["percentage"] == 100
     assert scored["qualified"] is True
 
-    edge_pass = score_entry(48, 10, {**exam, "subject_moderation": 0, "gk_moderation": 0})
+    edge_pass = score_entry(48, 10, exam, marks_mode="components", moderation=0)
     assert edge_pass["total_marks"] == 58
     assert edge_pass["percentage"] == 58
     assert edge_pass["qualified"] is False
 
-    edge_qualify = score_entry(48, 12, {**exam, "subject_moderation": 0, "gk_moderation": 0})
+    edge_qualify = score_entry(48, 12, exam, marks_mode="components", moderation=0)
     assert edge_qualify["percentage"] == 60
     assert edge_qualify["qualified"] is True
+
+    # Excel-style: 60+18 with moderation 4 → all 4 to subject → 64+18 = 82
+    sayed = score_entry(60, 18, exam, marks_mode="components", moderation=4)
+    assert sayed["subject_moderation_share"] == 4
+    assert sayed["gk_moderation_share"] == 0
+    assert sayed["moderated_subject"] == 64
+    assert sayed["moderated_gk"] == 18
+    assert sayed["total_marks"] == 82
 
     total_only = score_entry(0, 0, exam, marks_mode="total", raw_total=55)
     assert total_only["moderated_subject"] == 0
@@ -209,6 +229,70 @@ def test_inspect_skips_title_row_and_maps_mark_column():
     assert rows[0]["marks_mode"] == "total"
     assert rows[1]["included"] is True
     assert rows[1]["total_marks"] == 40
+
+
+def test_inspect_maps_two_row_subject_gk_mark_headers():
+    """School sheets often merge SUBJECT/GK over Correct Answer + Mark columns."""
+    book = Workbook()
+    sheet = book.active
+    sheet.append([None, "NAME", "SUBJECT(4 Marks)", None, "GK (2 Marks)", None, "TOTAL", "MODERATION", "TOTAL"])
+    sheet.append(["SL.NO", None, "Correct Answer", "Mark", "Correct Answer", "Mark", None, None, None])
+    sheet.append([1, "MUHAMMED ISHAK T", 18, 72, 9, 18, 90, None, 90])
+    sheet.append([2, "SAYED AHAMMED", 15, 60, 9, 18, 78, 4, 82])
+    sheet.append([3, None, 8, 32, 8, 16, 48, 8, 56])  # missing name — still imported for review
+    buffer = BytesIO()
+    book.save(buffer)
+    payload = buffer.getvalue()
+
+    inspected = inspect_workbook_sheets(payload)["sheets"][0]
+    mapping = inspected["suggested_mapping"]
+    assert inspected["header_row"] == 1
+    assert mapping["name"] == 1
+    assert mapping["subject_correct"] == 2
+    assert mapping["subject_marks"] == 3  # Mark under SUBJECT, not Correct Answer
+    assert mapping["gk_correct"] == 4
+    assert mapping["gk_marks"] == 5  # Mark under GK
+    assert mapping["moderation"] == 7
+    assert mapping["total_marks"] == 8  # final TOTAL after moderation
+    assert inspected["mark_weights"] == {"subject": 4, "gk": 2}
+    assert len(inspected["raw_rows"]) == 3
+    assert inspected["raw_rows"][0]["source_row"] == 3
+    assert inspected["raw_rows"][0]["cells"][3] == "72"
+
+    labels = {header["index"]: header["label"] for header in inspected["headers"]}
+    assert "Correct Answer" in labels[2]
+    assert labels[3].endswith("Mark")
+
+    rows = build_rows_from_raw(
+        raw_rows=inspected["raw_rows"],
+        mapping=mapping,
+        defaults={"school_name": "SNM HSS PARAPPANANGADI", "class_label": "", "stream": ""},
+        subject_mark_per_question=4,
+        gk_mark_per_question=2,
+    )
+    assert rows[0]["name"] == "MUHAMMED ISHAK T"
+    assert rows[0]["subject_marks"] == 72
+    assert rows[0]["gk_marks"] == 18
+    assert rows[0]["subject_correct"] == 18
+    assert rows[0]["gk_correct"] == 9
+    assert rows[0]["moderation"] == 0
+    assert rows[0]["total_marks"] == 90
+    assert rows[0]["sheet_total"] == 90
+    assert rows[0]["marks_mode"] == "components"
+    assert rows[0]["issues"] == []
+    assert rows[1]["subject_marks"] == 60
+    assert rows[1]["gk_marks"] == 18
+    assert rows[1]["moderation"] == 4
+    assert rows[1]["subject_moderation_share"] == 4
+    assert rows[1]["gk_moderation_share"] == 0
+    assert rows[1]["moderated_subject"] == 64
+    assert rows[1]["moderated_gk"] == 18
+    assert rows[1]["total_marks"] == 82
+    assert rows[1]["sheet_total"] == 82
+    assert rows[2]["name"] == ""
+    assert rows[2]["moderation"] == 8
+    assert rows[2]["total_marks"] == 56
+    assert any(issue["field"] == "name" for issue in rows[2]["issues"])
 
 
 def test_build_rows_applies_school_default_and_nullable_fields():
@@ -309,7 +393,8 @@ def test_import_wizard_mapping_commit_publish_and_send_gate(client):
     )
     assert exam.status_code == 200, exam.text
     assert exam.json()["qualification_percent"] == 60
-    assert exam.json()["subject_moderation"] == 0
+    assert exam.json()["subject_mark_per_question"] == 4
+    assert exam.json()["gk_mark_per_question"] == 2
     exam_id = exam.json()["id"]
 
     uploaded = client.post(
@@ -388,21 +473,34 @@ def test_import_wizard_mapping_commit_publish_and_send_gate(client):
 
     settings = client.patch(
         f"/api/v1/scholarship-exams/{exam_id}",
-        json={"qualification_percent": 80, "subject_moderation": 5},
+        json={"qualification_percent": 80},
     )
     assert settings.status_code == 200, settings.text
     assert settings.json()["qualification_percent"] == 80
-    assert settings.json()["subject_moderation"] == 5
+
+    moderated = client.patch(
+        f"/api/v1/scholarship-entries/{aisha['id']}",
+        json={"moderation": 6},
+    )
+    assert moderated.status_code == 200, moderated.text
+    assert moderated.json()["moderation"] == 6
+    assert moderated.json()["subject_moderation_share"] == 4
+    assert moderated.json()["gk_moderation_share"] == 2
+    assert moderated.json()["moderated_subject"] == 74
+    assert moderated.json()["moderated_gk"] == 17
+    assert moderated.json()["total_marks"] == 91
+    assert moderated.json()["percentage"] == 91
+    assert moderated.json()["qualified"] is True
+
     after_settings = client.get(f"/api/v1/scholarship-exams/{exam_id}/entries").json()["items"]
     aisha_after = next(item for item in after_settings if item["name"] == "Aisha")
-    assert aisha_after["moderated_subject"] == 75
-    assert aisha_after["total_marks"] == 90
-    assert aisha_after["percentage"] == 90
+    assert aisha_after["moderation"] == 6
+    assert aisha_after["total_marks"] == 91
     assert aisha_after["qualified"] is True
     assert aisha_after["marksheet_file_id"] is None
     cara_after = next(item for item in after_settings if item["name"] == "Cara")
-    assert cara_after["moderated_subject"] == 65
-    assert cara_after["percentage"] == 77
+    assert cara_after["moderated_subject"] == 60
+    assert cara_after["percentage"] == 72
     assert cara_after["qualified"] is False
 
     blocked = client.post(

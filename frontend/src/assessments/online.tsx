@@ -4,7 +4,7 @@ import { api } from "../api";
 import { notify } from "../notify";
 import { useRecordLabel } from "../orientation";
 import { SyllabusCoverageField, coverageSummary, useRootChildConfirm, usePublishedCoverage } from "../academics/syllabus";
-import { Icon, Menu, RegisterCard, RegisterCardGrid, StudentDialog } from "../ui";
+import { Icon, Menu, StudentDialog } from "../ui";
 import { RecordPage, RegisterPage } from "../layouts/PageShells";
 
 type OnlineAssessment = {
@@ -200,25 +200,43 @@ export function OnlineAssessmentsPage({ canAdd }: { canAdd: boolean }) {
       {courseId && items === null ? <p>Loading…</p> : null}
       {courseId && items && items.length === 0 ? <p>No online assessments on this course yet.</p> : null}
       {courseId && items && items.length > 0 ? (
-        <RegisterCardGrid empty={false}>
-          {items.map((item) => {
-            const published = (item.published_version || 0) > 0;
-            const courseName = courses.find((row) => row.id === courseId)?.name || "Course";
-            const typeLabel = types.find((row) => row.type_key === item.type_key)?.label || item.type_key;
-            return (
-              <li key={item.id}>
-                <RegisterCard
-                  to={`/online-assessments/${item.id}`}
-                  tone={published ? "published" : "draft"}
-                  status={published ? `Published v${item.published_version}` : "Draft"}
-                  title={item.title}
-                  line={[courseName, typeLabel].filter(Boolean).join(" · ")}
-                  meta={paperSummary(item.papers)}
-                />
-              </li>
-            );
-          })}
-        </RegisterCardGrid>
+        <div className="table-wrap">
+          <table className="people-table">
+            <caption className="sr-only">Online assessments on this course</caption>
+            <thead>
+              <tr>
+                <th>Assessment</th>
+                <th>Type</th>
+                <th>Contents</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((item) => {
+                const published = (item.published_version || 0) > 0;
+                const courseName = courses.find((row) => row.id === courseId)?.name || "Course";
+                const typeLabel = types.find((row) => row.type_key === item.type_key)?.label || item.type_key;
+                return (
+                  <tr key={item.id}>
+                    <td>
+                      <div className="person-cell">
+                        <Link to={`/online-assessments/${item.id}`}>{item.title}</Link>
+                        <span className="meta">{courseName}</span>
+                      </div>
+                    </td>
+                    <td>{typeLabel}</td>
+                    <td>{paperSummary(item.papers)}</td>
+                    <td>
+                      <span className={`status-pill ${published ? "is-published" : "is-draft"}`}>
+                        {published ? `Published v${item.published_version}` : "Draft"}
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       ) : null}
       {createOpen ? (
         <StudentDialog title="New online assessment" onClose={() => setCreateOpen(false)} dirty={Boolean(title.trim() || typeKey)}>
