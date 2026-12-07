@@ -84,8 +84,14 @@ function copyTree(source, destination, skip) {
     if (skip(entry.name)) continue;
     const from = path.join(source, entry.name);
     const to = path.join(destination, entry.name);
-    if (entry.isDirectory()) copyTree(from, to, skip);
-    else fs.copyFileSync(from, to);
+    // Chrome-for-Testing ships framework helpers as symlinks; copyFileSync fails on those.
+    if (entry.isSymbolicLink()) {
+      fs.symlinkSync(fs.readlinkSync(from), to);
+    } else if (entry.isDirectory()) {
+      copyTree(from, to, skip);
+    } else {
+      fs.copyFileSync(from, to);
+    }
   }
 }
 

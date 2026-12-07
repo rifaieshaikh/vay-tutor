@@ -222,6 +222,68 @@ def test_student_sort_ties_null_performance_and_code_direction(client):
     assert scored[0]["performance"]["percentage"] == scored[1]["performance"]["percentage"] == 90
 
 
+def test_student_sort_by_exam_kind_high_and_low(client):
+    database, institute_id, branch, course, batch, _other_batch, subject, _other_subject, paper = _seed_catalog(client)
+    high, low, missing = (str(ObjectId()) for _ in range(3))
+    database.students.insert_many(
+        [
+            {"_id": high, "institute_id": institute_id, "display_name": "HIGH UNIT", "student_code": "IAM-000401", "name_key": "high unit"},
+            {"_id": low, "institute_id": institute_id, "display_name": "LOW UNIT", "student_code": "IAM-000402", "name_key": "low unit"},
+            {"_id": missing, "institute_id": institute_id, "display_name": "MISSING UNIT", "student_code": "IAM-000400", "name_key": "missing unit"},
+        ]
+    )
+    database.enrollments.insert_many(
+        [
+            {"_id": str(ObjectId()), "institute_id": institute_id, "student_id": high, "branch_id": branch, "course_id": course, "batch_id": batch},
+            {"_id": str(ObjectId()), "institute_id": institute_id, "student_id": low, "branch_id": branch, "course_id": course, "batch_id": batch},
+            {"_id": str(ObjectId()), "institute_id": institute_id, "student_id": missing, "branch_id": branch, "course_id": course, "batch_id": batch},
+        ]
+    )
+    unit_sheet = _create_sheet(
+        client,
+        title="Unit ranking",
+        branch=branch,
+        course=course,
+        batch=batch,
+        subject=subject,
+        paper=paper,
+        exam_type="unit",
+        exam_date="2026-09-14",
+    )
+    chapter_sheet = _create_sheet(
+        client,
+        title="Chapter only",
+        branch=branch,
+        course=course,
+        batch=batch,
+        subject=subject,
+        paper=paper,
+        exam_type="chapter",
+        exam_date="2026-09-15",
+    )
+    database.marksheets.update_one({"_id": unit_sheet}, {"$set": {"exam_kind": "unit-test"}})
+    database.marksheets.update_one({"_id": chapter_sheet}, {"$set": {"exam_kind": "chapter-test"}})
+    assert client.post(f"/api/v1/marksheets/{unit_sheet}/results", json={"student_id": high, "status": "scored", "score": 18}).status_code == 200
+    assert client.post(f"/api/v1/marksheets/{unit_sheet}/results", json={"student_id": low, "status": "scored", "score": 8}).status_code == 200
+    assert client.post(f"/api/v1/marksheets/{chapter_sheet}/results", json={"student_id": missing, "status": "scored", "score": 20}).status_code == 200
+    assert client.post(f"/api/v1/marksheets/{unit_sheet}/publish").status_code == 200
+    assert client.post(f"/api/v1/marksheets/{chapter_sheet}/publish").status_code == 200
+
+    high_to_low = client.get(
+        "/api/v1/students",
+        params={"page": 1, "sort": "exam:unit-test", "direction": "desc", "batch_id": batch},
+    )
+    assert high_to_low.status_code == 200, high_to_low.text
+    assert [item["id"] for item in high_to_low.json()["items"]] == [high, low, missing]
+
+    low_to_high = client.get(
+        "/api/v1/students",
+        params={"page": 1, "sort": "exam:unit-test", "direction": "asc", "batch_id": batch},
+    )
+    assert low_to_high.status_code == 200, low_to_high.text
+    assert [item["id"] for item in low_to_high.json()["items"]] == [low, high, missing]
+
+
 def test_institute_accent_round_trip(client):
     bootstrap(client)
     cleared = client.patch("/api/v1/institute", json={"accent": None})

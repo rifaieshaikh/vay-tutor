@@ -98,6 +98,9 @@ export function ListToolbar({
   sort,
   sortOptions,
   onSort,
+  direction,
+  directionLabels,
+  onDirection,
   onOpenFilters,
   actions,
   summary,
@@ -113,8 +116,11 @@ export function ListToolbar({
   onQuery: (value: string) => void;
   onSearch: () => void;
   sort: string;
-  sortOptions: readonly (readonly [string, string])[];
+  sortOptions: readonly (readonly [string, string] | readonly [string, string, string])[];
   onSort: (value: string) => void;
+  direction?: "asc" | "desc";
+  directionLabels?: readonly [string, string];
+  onDirection?: (value: "asc" | "desc") => void;
   onOpenFilters: () => void;
   actions?: ReactNode;
   summary?: string;
@@ -128,7 +134,10 @@ export function ListToolbar({
     event.preventDefault();
     onSearch();
   }
-  const selected = sortOptions.some(([value]) => value === sort) ? sort : sortOptions[0][0];
+  const choices = sortOptions.filter(([value]) => value !== "__section__");
+  const selected = choices.some(([value]) => value === sort) ? sort : (choices[0]?.[0] || "name");
+  const orderEnabled = Boolean(onDirection && direction);
+  const [ascLabel, descLabel] = directionLabels || ["Low to high", "High to low"];
   return (
     <>
       <form className={title ? "register-bar" : "register-bar register-bar-embedded"} onSubmit={submit}>
@@ -140,18 +149,54 @@ export function ListToolbar({
             <input value={query} aria-label={searchLabel} placeholder={placeholder} onChange={(event) => onQuery(event.target.value)} />
           </label>
           <Menu open={sortOpen} onOpenChange={setSortOpen} label="Sort" icon={<Icon name="sort" />}>
-            {sortOptions.map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                role="menuitemradio"
-                aria-checked={selected === value}
-                className={selected === value ? "is-active" : undefined}
-                onClick={() => { onSort(value); setSortOpen(false); }}
-              >
-                {label}
-              </button>
-            ))}
+            <div className="register-bar-popover-section" role="presentation">Sort by</div>
+            {sortOptions.map((option) => {
+              const [value, label, detail] = option;
+              if (value === "__section__") {
+                return <div key={`section:${label}`} className="register-bar-popover-section" role="presentation">{label}</div>;
+              }
+              const active = selected === value;
+              return (
+                <button
+                  key={value}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={active}
+                  className={active ? "register-bar-sort-option is-active" : "register-bar-sort-option"}
+                  onClick={() => {
+                    onSort(value);
+                    if (!orderEnabled) setSortOpen(false);
+                  }}
+                >
+                  <span className="register-bar-sort-copy">
+                    <strong>{label}</strong>
+                    {detail ? <span>{detail}</span> : null}
+                  </span>
+                  {active ? <span className="register-bar-sort-mark" aria-hidden="true">✓</span> : null}
+                </button>
+              );
+            })}
+            {orderEnabled ? (
+              <>
+                <div className="register-bar-popover-section" role="presentation">Order</div>
+                {(ascLabel === "A to Z"
+                  ? [["asc", ascLabel], ["desc", descLabel]] as const
+                  : [["desc", descLabel], ["asc", ascLabel]] as const
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={direction === value}
+                    className={direction === value ? "register-bar-sort-option is-active" : "register-bar-sort-option"}
+                    onClick={() => { onDirection?.(value); setSortOpen(false); }}
+                  >
+                    <span className="register-bar-sort-copy"><strong>{label}</strong></span>
+                    {direction === value ? <span className="register-bar-sort-mark" aria-hidden="true">✓</span> : null}
+                  </button>
+                ))}
+              </>
+            ) : null}
           </Menu>
           <button
             type="button"

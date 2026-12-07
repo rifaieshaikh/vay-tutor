@@ -1,16 +1,14 @@
 !macro customInstall
   SetShellVarContext all
-  CreateDirectory "$APPDATA\Vay Tutor"
-  CreateDirectory "$APPDATA\Vay Tutor\db"
-  CreateDirectory "$APPDATA\Vay Tutor\logs"
-  CreateDirectory "$APPDATA\Vay Tutor\files"
-  CreateDirectory "$APPDATA\Vay Tutor\whatsapp-auth"
-  CreateDirectory "$PROGRAMDATA\Vay Tutor"
-  CreateDirectory "$PROGRAMDATA\Vay Tutor\db"
-  CreateDirectory "$PROGRAMDATA\Vay Tutor\logs"
-  CreateDirectory "$PROGRAMDATA\Vay Tutor\files"
-  CreateDirectory "$PROGRAMDATA\Vay Tutor\whatsapp-auth"
-  nsExec::ExecToLog 'icacls "$APPDATA\Vay Tutor" /grant *S-1-5-32-545:(OI)(CI)M /T'
+  ; With "all" context, $APPDATA is the machine ProgramData folder (C:\ProgramData).
+  ; Copy into a register first so "Vay Tutor" spaces are not parsed as part of the variable name.
+  StrCpy $R9 "$APPDATA"
+  CreateDirectory "$R9\Vay Tutor"
+  CreateDirectory "$R9\Vay Tutor\db"
+  CreateDirectory "$R9\Vay Tutor\logs"
+  CreateDirectory "$R9\Vay Tutor\files"
+  CreateDirectory "$R9\Vay Tutor\whatsapp-auth"
+  nsExec::ExecToLog 'icacls "$R9\Vay Tutor" /grant *S-1-5-32-545:(OI)(CI)M /T'
   Pop $0
   nsExec::ExecToLog '"$INSTDIR\resources\redist\vc_redist.x64.exe" /install /quiet /norestart'
   Pop $0

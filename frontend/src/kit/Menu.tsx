@@ -50,13 +50,13 @@ export function Menu({
       const rect = trigger.getBoundingClientRect();
       const gap = 6;
       const pad = 8;
-      const minWidth = Math.max(actions ? 15 * 16 : 11 * 16, rect.width);
+      const minWidth = Math.max(actions ? 15 * 16 : 14 * 16, rect.width);
       const measured = menu?.scrollHeight || (actions ? 18 * 16 : 10 * 16);
       const spaceBelow = window.innerHeight - rect.bottom - gap - pad;
       const spaceAbove = rect.top - gap - pad;
       const openUp = spaceBelow < measured && spaceAbove > spaceBelow;
       const available = openUp ? spaceAbove : spaceBelow;
-      const maxHeight = Math.max(6 * 16, Math.min(measured, available, 22 * 16));
+      const maxHeight = Math.max(6 * 16, Math.min(measured, available, 28 * 16));
       let left = align === "end" ? rect.right - minWidth : rect.left;
       left = Math.min(Math.max(pad, left), window.innerWidth - minWidth - pad);
       const top = openUp

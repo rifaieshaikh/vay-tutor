@@ -66,21 +66,27 @@ def _tool_search_dirs() -> list[Path]:
         dirs.append(Path(tools))
     # Repo checkout: desktop host ships mongodump/mongorestore next to mongod.
     root = Path(__file__).resolve().parents[2]
+    host = root / "desktop" / "host"
     dirs.extend(
         [
-            root / "desktop" / "host" / "resources" / "mongo",
+            host / "resources" / "mongo",
             root / "desktop" / "resources" / "mongo",
         ]
     )
+    # Dev cache from desktop/scripts/stage-full.js (platform-specific zip extract).
+    cache = host / ".cache"
     if os.name == "nt":
         dirs.append(root / "desktop" / "release" / "win-unpacked" / "resources" / "mongo")
+        dirs.extend(sorted(cache.glob("mongo-tools-win/*/bin"), reverse=True))
     else:
         dirs.extend(
             [
+                root / "desktop" / "release" / "mac-arm64" / "Vay Tutor.app" / "Contents" / "Resources" / "mongo",
                 Path("/opt/homebrew/opt/mongodb-database-tools/bin"),
                 Path("/usr/local/opt/mongodb-database-tools/bin"),
             ]
         )
+        dirs.extend(sorted(cache.glob("mongo-tools-mac/*/bin"), reverse=True))
     return dirs
 
 

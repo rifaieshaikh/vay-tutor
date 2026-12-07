@@ -1,4 +1,4 @@
-import { MouseEvent, ReactNode, RefObject } from "react";
+import { CSSProperties, MouseEvent, ReactNode, RefObject } from "react";
 import { Link } from "react-router-dom";
 
 export type RegisterCardTone =
@@ -37,6 +37,8 @@ export function RegisterCard({
   line,
   meta,
   footer,
+  className,
+  style,
   onClick,
 }: {
   to: string;
@@ -46,11 +48,14 @@ export function RegisterCard({
   line?: ReactNode;
   meta?: ReactNode;
   footer?: ReactNode;
+  className?: string;
+  style?: CSSProperties;
   onClick?: (event: MouseEvent<HTMLAnchorElement>) => void;
 }) {
   const resolved = registerCardTone(tone) || "open";
+  const classes = ["person-card", className].filter(Boolean).join(" ");
   return (
-    <Link className="person-card" data-tone={resolved} to={to} onClick={onClick}>
+    <Link className={classes} data-tone={resolved} to={to} style={style} onClick={onClick}>
       {status ? <span className="person-card-status">{status}</span> : null}
       <strong className="person-card-name">{title}</strong>
       {line ? <span className="person-card-course">{line}</span> : null}

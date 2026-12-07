@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, Session } from "../api";
 import { FilterActions, ListToolbar, Pager } from "../academics/lists";
@@ -7,7 +7,7 @@ import { Band, BandKey, BandMark, bandClass, bandStyle } from "../bands";
 import { periodLabel } from "../context";
 import { Option, optionFits, scopeOptions } from "../filters";
 import { studentRecordHref } from "../students";
-import { RegisterCard, RegisterCardGrid, StudentDialog, moveTab } from "../ui";
+import { StudentDialog, moveTab } from "../ui";
 import { RegisterPage } from "../layouts/PageShells";
 
 type Performance = {
@@ -130,12 +130,12 @@ type ExportJob = { format: "pdf" | "xlsx"; state: "queued" | "running" | "ready"
 const ENROLLMENT_KEYS = ["branch_id", "course_id", "batch_id"] as const;
 const FILTER_KEYS = ["branch_id", "course_id", "batch_id", "period"] as const;
 const LIST_STASH = "vay-cards-list";
-const LIST_PARAM_KEYS = ["q", "page", "sort", "period", ...FILTER_KEYS] as const;
-const SORT_OPTIONS = [
-  ["name", "Name, A to Z"],
-  ["percentage", "Performance, high to low"],
+const LIST_PARAM_KEYS = ["q", "page", "sort", "direction", "period", ...FILTER_KEYS] as const;
+const BASE_SORT_OPTIONS: (readonly [string, string] | readonly [string, string, string])[] = [
+  ["name", "Name"],
+  ["percentage", "Performance"],
   ["exam_date", "Latest exam"],
-] as const;
+];
 const EMPTY_REASONS: Record<string, string> = {
   enrollment: "This student is not enrolled in the selected branch, course, or batch.",
   filters: "No published results match these filters.",
@@ -166,7 +166,32 @@ function progressFileStem(name: string, code: string, batch: string) {
 }
 
 function reportSort(value: string) {
-  return value === "percentage" || value === "exam_date" ? value : "name";
+  if (value === "percentage" || value === "exam_date") return value;
+  if (/^exam:[^:]+$/.test(value)) return value;
+  // Legacy combined tokens from earlier builds.
+  const legacy = /^exam:(.+):(high|low)$/.exec(value);
+  if (legacy) return `exam:${legacy[1]}`;
+  return "name";
+}
+
+function isExamSort(value: string) {
+  return value.startsWith("exam:");
+}
+
+function reportDirection(sort: string, value: string): "asc" | "desc" {
+  if (value === "asc" || value === "desc") return value;
+  return sort === "name" ? "asc" : "desc";
+}
+
+function directionLabelsFor(sort: string): readonly [string, string] {
+  if (sort === "name") return ["A to Z", "Z to A"];
+  if (sort === "exam_date") return ["Oldest first", "Newest first"];
+  return ["Low to high", "High to low"];
+}
+
+function examSortKind(value: string) {
+  if (!value.startsWith("exam:")) return "";
+  return value.slice(5).replace(/:(high|low)$/, "");
 }
 
 function partHeadingForKind(rows: Result[], key: string, fallback: string) {
@@ -363,6 +388,7 @@ export function CardsPage({ session }: { session: Session }) {
   const [options, setOptions] = useState<Record<string, Option[]>>({});
   const [students, setStudents] = useState<Student[]>([]);
   const [summary, setSummary] = useState<ReportSummary | null>(null);
+  const [batchExamKinds, setBatchExamKinds] = useState<{ key: string; label: string }[]>([]);
   const [total, setTotal] = useState(0);
   const [pages, setPages] = useState(1);
   const [card, setCard] = useState<Card | null>(null);
@@ -382,15 +408,29 @@ export function CardsPage({ session }: { session: Session }) {
   const [photoFailed, setPhotoFailed] = useState(false);
   const studentId = params.get("student") || "";
   const sort = reportSort(params.get("sort") || "");
+  const direction = reportDirection(sort, params.get("direction") || "");
   const page = Number(applied.page) || 1;
   const listReturn = studentsReturn(params.get("returnTo"));
+  const sortOptions = useMemo(() => {
+    const optionsList: (readonly [string, string] | readonly [string, string, string])[] = [...BASE_SORT_OPTIONS];
+    if (!applied.batch_id) return optionsList;
+    const kinds = batchExamKinds.length
+      ? batchExamKinds
+      : examTypes.filter((item) => !item.archived).map((item) => ({ key: item.key, label: item.label }));
+    if (!kinds.length) return optionsList;
+    optionsList.push(["__section__", "Exam type"]);
+    for (const type of kinds) {
+      optionsList.push([`exam:${type.key}`, type.label]);
+    }
+    return optionsList;
+  }, [applied.batch_id, batchExamKinds, examTypes]);
   const reportScope = new URLSearchParams();
   for (const key of ENROLLMENT_KEYS) {
     const value = params.get(key);
     if (value) reportScope.set(key, value);
   }
   const requestKey = `${studentId}?${reportScope.toString()}`;
-  const listKey = ["list", applied.q, applied.branch_id, applied.course_id, applied.batch_id, applied.period, page, sort].join("|");
+  const listKey = ["list", applied.q, applied.branch_id, applied.course_id, applied.batch_id, applied.period, page, sort, direction].join("|");
   const shown = card && loadedKey === requestKey ? card : null;
   const cardPending = Boolean(studentId) && loadedKey !== requestKey;
 
@@ -471,6 +511,28 @@ export function CardsPage({ session }: { session: Session }) {
   }, [studentId, options, params, setParams]);
 
   useEffect(() => {
+    if (studentId || !isExamSort(sort)) return;
+    if (!applied.batch_id) {
+      const next = new URLSearchParams(params);
+      next.delete("sort");
+      next.delete("direction");
+      setParams(next, { replace: true });
+      return;
+    }
+    const known = batchExamKinds.length
+      ? batchExamKinds
+      : examTypes.filter((item) => !item.archived).map((item) => ({ key: item.key, label: item.label }));
+    if (!known.length) return;
+    const allowed = new Set(known.map((item) => item.key));
+    if (!allowed.has(examSortKind(sort))) {
+      const next = new URLSearchParams(params);
+      next.delete("sort");
+      next.delete("direction");
+      setParams(next, { replace: true });
+    }
+  }, [studentId, sort, applied.batch_id, batchExamKinds, examTypes, params, setParams]);
+
+  useEffect(() => {
     if (studentId) return;
     let cancelled = false;
     setLoading(true);
@@ -484,13 +546,15 @@ export function CardsPage({ session }: { session: Session }) {
       if (applied[key]) search.set(key, applied[key]);
     }
     if (sort !== "name") search.set("sort", sort);
+    search.set("direction", direction);
     search.set("page", String(page));
     search.set("page_size", "8");
-    api<{ items: Student[]; total: number; pages: number; summary: ReportSummary }>(`/api/v1/students?${search.toString()}`)
+    api<{ items: Student[]; total: number; pages: number; summary: ReportSummary; exam_kinds?: { key: string; label: string }[] }>(`/api/v1/students?${search.toString()}`)
       .then((result) => {
         if (cancelled) return;
         setStudents(result.items);
         setSummary(result.summary);
+        setBatchExamKinds(applied.batch_id ? (result.exam_kinds || []) : []);
         setTotal(result.total);
         setPages(result.pages);
       })
@@ -498,6 +562,7 @@ export function CardsPage({ session }: { session: Session }) {
         if (cancelled) return;
         setStudents([]);
         setSummary(null);
+        setBatchExamKinds([]);
         setTotal(0);
         setError(reason.message);
       })
@@ -606,6 +671,10 @@ export function CardsPage({ session }: { session: Session }) {
       if (filterDraft[key]) next.set(key, filterDraft[key]);
       else next.delete(key);
     }
+    if (!filterDraft.batch_id && isExamSort(sort)) {
+      next.delete("sort");
+      next.delete("direction");
+    }
     write(next);
     setFiltersOpen(false);
   }
@@ -625,13 +694,18 @@ export function CardsPage({ session }: { session: Session }) {
       next.delete("batch_id");
       next.delete("period");
     }
+    if ((key === "batch_id" || key === "branch_id" || key === "course_id") && isExamSort(sort)) {
+      next.delete("sort");
+      next.delete("direction");
+    }
     write(next);
   }
 
   function clearFilters() {
     setQuery("");
     const next = new URLSearchParams();
-    if (sort !== "name") next.set("sort", sort);
+    if (sort !== "name" && !isExamSort(sort)) next.set("sort", sort);
+    if (direction !== (sort === "name" ? "asc" : "desc") && !isExamSort(sort)) next.set("direction", direction);
     write(next);
   }
 
@@ -646,17 +720,6 @@ export function CardsPage({ session }: { session: Session }) {
     return `/cards?${next.toString()}`;
   }
 
-  function performanceFooter(enrollment: EnrollmentCard) {
-    const unpublished = enrollment.empty_reason === "unpublished";
-    const row = enrollment.performance;
-    if (unpublished || !row) return "No published results";
-    const parts = [];
-    if (row.percentage != null) parts.push(`${formatPercent(row.percentage)}%`);
-    parts.push(`${row.scored} of ${row.expected} scored`);
-    if (enrollment.latest_exam_date) parts.push(`Latest ${formatDate(enrollment.latest_exam_date)}`);
-    return parts.join(" · ");
-  }
-
   function closeCard() {
     setCard(null);
     setLoadedKey("");
@@ -667,6 +730,19 @@ export function CardsPage({ session }: { session: Session }) {
     const next = new URLSearchParams(params);
     if (value === "name") next.delete("sort");
     else next.set("sort", value);
+    const nextDirection = reportDirection(value, "");
+    if (nextDirection === "asc") next.delete("direction");
+    else next.set("direction", nextDirection);
+    next.delete("page");
+    next.delete("student");
+    write(next);
+  }
+
+  function chooseDirection(value: "asc" | "desc") {
+    const next = new URLSearchParams(params);
+    const defaultDirection = sort === "name" ? "asc" : "desc";
+    if (value === defaultDirection) next.delete("direction");
+    else next.set("direction", value);
     next.delete("page");
     next.delete("student");
     write(next);
@@ -1041,8 +1117,11 @@ export function CardsPage({ session }: { session: Session }) {
         onQuery={setQuery}
         onSearch={commitSearch}
         sort={sort}
-        sortOptions={SORT_OPTIONS}
+        sortOptions={sortOptions}
         onSort={chooseSort}
+        direction={direction}
+        directionLabels={directionLabelsFor(sort)}
+        onDirection={chooseDirection}
         onOpenFilters={openFilters}
         summary={loading ? "Loading students…" : error ? "Students could not be loaded." : total === 0 ? "0 students" : `${rangeFrom}–${rangeTo} of ${total}`}
         chips={chips}
@@ -1070,27 +1149,69 @@ export function CardsPage({ session }: { session: Session }) {
       ) : null}
       {!loading && total > 0 && students.length === 0 ? <p role="status">No students on this page.</p> : null}
       {students.length > 0 ? (
-        <RegisterCardGrid empty={false}>
-          {students.flatMap((student) => (student.enrollments || []).filter((enrollment) => enrollment.batch_id).map((enrollment) => {
-            const unpublished = enrollment.empty_reason === "unpublished";
-            const row = enrollment.performance;
-            const batchLabel = enrollment.batch_name || optionLabel("batch", enrollment.batch_id) || "Batch";
-            return (
-              <li key={`${student.id}:${enrollment.batch_id}`}>
-                <RegisterCard
-                  to={cardHref(student, enrollment)}
-                  tone={unpublished ? "open" : "active"}
-                  status={row?.band_name || undefined}
-                  title={student.display_name}
-                  line={batchLabel}
-                  meta={student.student_code || undefined}
-                  footer={performanceFooter(enrollment)}
-                  onClick={() => stashListFilters(params)}
-                />
-              </li>
-            );
-          }))}
-        </RegisterCardGrid>
+        <div className="table-wrap">
+          <table className="people-table progress-cards-table">
+            <caption className="sr-only">Progress cards for the current filters</caption>
+            <thead>
+              <tr>
+                <th className="place">#</th>
+                <th>Student</th>
+                <th>Performance</th>
+                <th>Results</th>
+                <th>Band</th>
+                <th>Batch</th>
+              </tr>
+            </thead>
+            <tbody>
+              {students.flatMap((student) => (
+                (student.enrollments || [])
+                  .filter((enrollment) => enrollment.batch_id)
+                  .map((enrollment) => ({ student, enrollment }))
+              )).map(({ student, enrollment }, index) => {
+                const unpublished = enrollment.empty_reason === "unpublished";
+                const row = enrollment.performance;
+                const batchLabel = enrollment.batch_name || optionLabel("batch", enrollment.batch_id) || "Batch";
+                const bandColor = row?.band_color || undefined;
+                return (
+                  <tr
+                    key={`${student.id}:${enrollment.batch_id}`}
+                    className={bandColor ? "progress-cards-row is-banded" : "progress-cards-row"}
+                    style={bandStyle(bandColor)}
+                  >
+                    <td className="place">{rangeFrom + index}</td>
+                    <td>
+                      <div className="person-cell">
+                        <Link to={cardHref(student, enrollment)} onClick={() => stashListFilters(params)}>{student.display_name}</Link>
+                        {student.student_code ? <span className="meta">{student.student_code}</span> : null}
+                      </div>
+                    </td>
+                    <td>
+                      {unpublished || !row
+                        ? <span className="meta">No published results</span>
+                        : <ScoreBar percentage={row.percentage} band={row.band} place={row.band_place} color={row.band_color} />}
+                    </td>
+                    <td>
+                      {unpublished || !row
+                        ? "—"
+                        : (
+                          <div className="person-cell">
+                            <span className="nowrap">{row.scored} of {row.expected} scored</span>
+                            {enrollment.latest_exam_date ? <span className="meta">Latest {formatDate(enrollment.latest_exam_date)}</span> : null}
+                          </div>
+                        )}
+                    </td>
+                    <td>
+                      {row?.band
+                        ? <BandMark band={row.band} name={row.band_name} place={row.band_place} color={row.band_color} />
+                        : <span className="meta">—</span>}
+                    </td>
+                    <td>{batchLabel}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       ) : null}
       {!error && total > 0 ? (
         <Pager from={rangeFrom} to={rangeTo} total={total} page={page} pages={pages} onPage={setPage} />

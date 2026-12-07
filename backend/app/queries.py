@@ -28,16 +28,51 @@ def _blank_last(value: str) -> tuple:
     return (text == "", text)
 
 
-def _student_sort_key(item: dict, sort: str):
+def _exam_sort(sort: str) -> str | None:
+    """Parse exam:{kind} or legacy exam:{kind}:high|low into the exam kind key."""
+    text = str(sort or "")
+    if not text.startswith("exam:"):
+        return None
+    rest = text[5:]
+    if rest.endswith(":high") and rest[:-5]:
+        return rest[:-5]
+    if rest.endswith(":low") and rest[:-4]:
+        return rest[:-4]
+    return rest or None
+
+
+def _sort_descending(sort: str, direction: str) -> bool:
+    """Resolve asc/desc. Omitted direction keeps prior defaults (performance and latest first)."""
+    if direction in {"asc", "desc"}:
+        return direction == "desc"
+    if sort.endswith(":low"):
+        return False
+    if sort.endswith(":high") or sort.startswith("exam:") or sort in {"percentage", "exam_date"}:
+        return True
+    return False
+
+
+def _metric_sort(value, descending: bool):
+    """Keep missing values last whether sorting ascending or descending."""
+    if descending:
+        return (value is None, -(value if value is not None else 0))
+    return (value is None, value if value is not None else 0)
+
+
+def _student_sort_key(item: dict, sort: str, exam_percentage=None, descending: bool = False):
     name = str(item.get("display_name") or "").casefold()
     code = str(item.get("student_code") or "")
     enrollment = (item.get("enrollments") or [{}])[0] or {}
+    if _exam_sort(sort):
+        return (*_metric_sort(exam_percentage, descending), name, code)
     if sort == "percentage":
         percentage = (item.get("performance") or {}).get("percentage")
-        return (percentage is None, -(percentage if percentage is not None else 0), name, code)
+        return (*_metric_sort(percentage, descending), name, code)
     if sort == "exam_date":
         latest = str(item.get("latest_exam_date") or "")
-        return (latest == "", "".join(chr(255 - ord(char)) for char in latest), name, code)
+        if descending:
+            return (latest == "", "".join(chr(255 - ord(char)) for char in latest), name, code)
+        return (latest == "", latest, name, code)
     if sort == "code":
         return (code, name)
     fields = {

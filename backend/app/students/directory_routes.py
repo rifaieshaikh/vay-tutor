@@ -8,7 +8,7 @@ from app.acl import allows, mongo_clause
 from app.context import _restrict_batches, resolve_academic
 from app.deps import current_user, db, institute_resource
 from app.errors import AppError
-from app.queries import _report_filters, _student_sort_key
+from app.queries import _exam_sort, _report_filters, _sort_descending, _student_sort_key
 from app.students import (
     card_visible,
     contact_visible,
@@ -231,6 +231,8 @@ async def list_students(
                 continue
             grouped.setdefault(row.get("student_id"), []).append(row)
     manage = allows(user["grants"], "student.manage", institute_resource(user))
+    exam_sort = _exam_sort(sort)
+    exam_percentages: dict[str, float | None] = {}
     items = []
     included_rows: list = []
     for student in students:
@@ -248,6 +250,10 @@ async def list_students(
             batch_latest = max((str(row.get("exam_date") or "") for row in batch_rows), default="")
             context["latest_exam_date"] = batch_latest or None
             context["empty_reason"] = None if batch_rows else "unpublished"
+        if exam_sort:
+            kind_rows = [row for row in rows if (row.get("exam_kind") or "") == exam_sort]
+            kind_summary = aggregate(kind_rows, await bands_for(course_id or None, kind_rows))
+            exam_percentages[student["_id"]] = kind_summary.get("percentage")
         item = {
             "id": student["_id"],
             "student_code": student["student_code"],
@@ -298,15 +304,53 @@ async def list_students(
         "students": len(items),
         "with_results": sum(1 for item in items if item["empty_reason"] is None),
     }
+    exam_kinds: list[dict] = []
+    if batch_id:
+        from app.assessments.online import course_exam_types, institute_course_exam_types
+
+        labels: dict[str, str] = {}
+        weights: dict[str, int] = {}
+        kind_course = course_id
+        if not kind_course:
+            batch_row = await db(request).batches.find_one({"_id": batch_id}, {"course_id": 1})
+            kind_course = (batch_row or {}).get("course_id") or ""
+        course_types = await course_exam_types(db(request), kind_course) if kind_course else []
+        type_rows = course_types or await institute_course_exam_types(db(request), user["institute_id"])
+        for item in type_rows:
+            if item.get("archived"):
+                continue
+            key = item.get("key") or ""
+            if not key:
+                continue
+            labels[key] = item.get("label") or key
+            weights[key] = int(item.get("weight") or 99)
+        present = {str(row.get("exam_kind") or "") for row in included_rows if row.get("exam_kind")}
+        keys = list(present) if present else list(labels)
+        for key in sorted(keys, key=lambda item: (weights.get(item, 99), (labels.get(item) or item).casefold())):
+            exam_kinds.append({"key": key, "label": labels.get(key) or key.replace("-", " ").title()})
     total = len(items)
     current = page or 1
     size = min(max(page_size, 1), 50)
     if page:
-        items.sort(key=lambda item: _student_sort_key(item, sort), reverse=direction == "desc")
+        descending = _sort_descending(sort, direction)
+        metric = bool(_exam_sort(sort) or sort in {"percentage", "exam_date"})
+        items.sort(
+            key=lambda item: _student_sort_key(
+                item, sort, exam_percentages.get(item["id"]), descending and metric,
+            ),
+            reverse=descending and not metric,
+        )
         offset = (current - 1) * size
         items = items[offset:offset + size]
     pages = max(1, (total + size - 1) // size) if total else 1
-    return {"items": items, "total": total, "page": current if page else 0, "pages": pages, "summary": summary}
+    return {
+        "items": items,
+        "total": total,
+        "page": current if page else 0,
+        "pages": pages,
+        "summary": summary,
+        "exam_kinds": exam_kinds,
+    }
 
 
 def _institute_wide_lookup(grants: list[dict]) -> bool:
